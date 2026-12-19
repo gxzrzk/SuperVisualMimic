@@ -19,10 +19,13 @@ class SensorFeed:
   row, uniform in (-1, 1), stay fixed over the row's episode.
   """
 
-  def __init__(self, lag: tuple[int, int], noise_dim: int) -> None:
+  def __init__(
+    self, lag: tuple[int, int], noise_dim: int, frame_offsets: tuple[int, ...] = (0,)
+  ) -> None:
     if not 0 <= lag[0] <= lag[1]:
       raise ValueError(f"a lag range runs from a low to a high step count: {lag}")
     self._lag = lag
+    self._offsets = frame_offsets
     self._noise_dim = noise_dim
     # The last ``max_lag + 1`` states of every row, newest last.
     self._aux: torch.Tensor | None = None
@@ -31,7 +34,7 @@ class SensorFeed:
 
   @property
   def max_lag(self) -> int:
-    return self._lag[1]
+    return self._lag[1] + self._offsets[-1]
 
   def clear(self) -> None:
     """Forget every row: the next state taken in begins all episodes."""
@@ -78,13 +81,18 @@ class SensorFeed:
 
   def read(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """What the sensor sees now: the root pose (B, 7) and joint positions (B, J)
-    of a lag drawn per row, and the episode's noise (B, noise_dim)."""
+    with an extra time axis for multiple offsets, and the episode's noise (B, noise_dim)."""
     if self._aux is None or self._joints is None or self._noise is None:
       raise RuntimeError("the feed has taken in no state yet")
     low, high = self._lag
     rows = torch.arange(self._aux.shape[0], device=self._aux.device)
     lag = torch.randint(low, high + 1, rows.shape, device=rows.device)
-    return self._aux[rows, high - lag], self._joints[rows, high - lag], self._noise
+    # One lag sample for the entire stack, keeping temporal spacing exact.
+    index = self.max_lag - lag
+    if len(self._offsets) > 1:
+      index = torch.stack([index - offset for offset in self._offsets], dim=1)
+      rows = rows[:, None]
+    return self._aux[rows, index], self._joints[rows, index], self._noise
 
   def _draw_noise(self, rows: int, device: torch.device) -> torch.Tensor:
     return torch.rand(rows, self._noise_dim, device=device) * 2.0 - 1.0

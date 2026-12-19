@@ -668,6 +668,9 @@ class SuperVisualMimicRunner(BaseRunner[SuperVisualMimicRunnerCfg]):
   only in what goal modality their encoder consumes.
   """
 
+  wm_env_cls = MultiTaskWorldModelEnv
+  compile_imagination = True
+
   def _init_policy(self) -> None:
     actor = build_actor(self.cfg, self._wm, self.device, env=self.env)
     self._active_task_specs = [
@@ -695,7 +698,7 @@ class SuperVisualMimicRunner(BaseRunner[SuperVisualMimicRunnerCfg]):
 
     policy_cfg = self.cfg.policy
 
-    self.wm_env = MultiTaskWorldModelEnv(
+    self.wm_env = self.wm_env_cls(
       dynamics=self._dynamics,
       representation=self._representation,
       env=self.env,
@@ -711,7 +714,7 @@ class SuperVisualMimicRunner(BaseRunner[SuperVisualMimicRunnerCfg]):
     )
     if self.cfg.init_from is not None:
       self._load_initial_weights(actor, critic)
-    if torch.cuda.is_available():
+    if torch.cuda.is_available() and self.compile_imagination:
       self.wm_env.step = torch.compile(self.wm_env.step)
       self.wm_env.reset = torch.compile(self.wm_env.reset)
 

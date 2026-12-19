@@ -69,11 +69,11 @@ def box_clearance(points: torch.Tensor, boxes: torch.Tensor) -> torch.Tensor:
   return _box_distance(local, 0.5 * boxes[:, None, :, 7:10]).min(dim=-1).values
 
 
-def signed_distance(
+def box_signed_distance(
   points: torch.Tensor, box: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-  """Signed distance from each of ``points`` (..., 3) to the terrain surface made
-  of its ``box`` (..., 10) and the ground: negative inside the box or below
+  """Signed distance from each of ``points`` (..., 3) to the box surface
+  of its ``box`` (..., 10), negative inside. Excludes the
   ground. Differentiable in ``points``.
 
   Returns the distance (...) and the world-frame unit normal (..., 3) of the
@@ -104,6 +104,14 @@ def signed_distance(
     dim=-1,
   )
 
+  return dist, normal
+
+
+def signed_distance(
+  points: torch.Tensor, box: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """Signed distance and normal to the nearer of the box and ground plane."""
+  dist, normal = box_signed_distance(points, box)
   ground_dist = points[..., 2]
   use_ground = ground_dist < dist
   up = torch.zeros_like(normal)

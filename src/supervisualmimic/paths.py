@@ -10,6 +10,7 @@ names another (a scratch file system on a cluster, say):
 
 from __future__ import annotations
 
+import glob
 import os
 from pathlib import Path
 
@@ -41,7 +42,11 @@ def external_dir() -> Path:
 
 def clips(name: str, part: str) -> str:
   """The glob of the clips of set ``name``: its ``train`` or ``test`` part."""
-  return str(data_dir() / name / part / "*.npz")
+  directory = data_dir() / name / part
+  # Keep flat datasets unchanged, allowing a single level of motion groups.
+  if not any(directory.glob("*.npz")) and any(directory.glob("*/*.npz")):
+    return str(directory / "*" / "*.npz")
+  return str(directory / "*.npz")
 
 
 def held_out_clips(motion_file: str | None, name: str = DEFAULT_CLIPS) -> str:
@@ -55,8 +60,7 @@ def held_out_clips(motion_file: str | None, name: str = DEFAULT_CLIPS) -> str:
 
 def require_clips(pattern: str) -> None:
   """Fail with what to do when ``pattern``, a default of ours, matches no clip."""
-  directory = Path(pattern).parent
-  if any(directory.glob(Path(pattern).name)):
+  if any(glob.iglob(pattern)):
     return
   raise SystemExit(
     f"[ERROR] No clips at {pattern}.\n"

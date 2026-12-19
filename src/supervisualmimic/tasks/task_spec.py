@@ -80,6 +80,7 @@ class TaskSpec:
   built for the rows of the task's slot only."""
   sense_lag: tuple[int, int] = (0, 0)
   """Inclusive range of control steps by which the sensed state is late."""
+  sense_offsets: tuple[int, ...] = (0,)
   sense_noise_dim: int = 0
   """Width of the noise that stays fixed over an episode."""
   build_encoder: BuildEncoder | None = None
@@ -112,13 +113,17 @@ def build_actor_obs_td(
 def make_sensor_feed(task_specs: list[TaskSpec]) -> SensorFeed | None:
   """A feed for one consumer of the sensed goals of ``task_specs``, None when
   none of them senses its goal."""
-  sensed = {(ts.sense_lag, ts.sense_noise_dim) for ts in task_specs if ts.sense_goal}
+  sensed = {
+    (ts.sense_lag, ts.sense_noise_dim, ts.sense_offsets)
+    for ts in task_specs
+    if ts.sense_goal
+  }
   if not sensed:
     return None
   if len(sensed) > 1:
     raise ValueError("the tasks that sense their goals disagree on lag or noise")
-  lag, noise_dim = sensed.pop()
-  return SensorFeed(lag, noise_dim)
+  lag, noise_dim, offsets = sensed.pop()
+  return SensorFeed(lag, noise_dim, offsets)
 
 
 def build_task_goals(
@@ -263,7 +268,8 @@ def make_vision_task(
 ) -> TaskSpec:
   """Vision task: the goal is what the robot sees and where it was told to go,
   ``[depth image, direction command]``. ``direction`` holds the one-hot command
-  of every reference frame; the command is current, while the image is of the
+  of every reference frame or a batch of continuous classroom commands.
+  The command is current, while the image is of the
   robot ``lag`` control steps ago. Unlike the other tasks' encoders, this one
   also reads the proprioception history, which it needs to place itself in the
   gait.
@@ -272,11 +278,16 @@ def make_vision_task(
 
   def sense(motion_times, aux_state, joint_pos, terrain_ids, episode_noise):
     depth = camera(aux_state, joint_pos, terrain_ids, episode_noise)
-    return torch.cat([depth, direction[motion_times]], dim=-1)
+    return torch.cat(
+      [depth, motion_times if motion_times.ndim == 2 else direction[motion_times]],
+      dim=-1,
+    )
 
   def build_encoder(obs_dim, history_length, hidden_dims, latent_dim):
     return DepthEncoder(
       image_shape=(camera.cfg.height, camera.cfg.width),
+      views=len(camera.cfg.views),
+      frames=len(camera.cfg.frame_offsets),
       command_dim=command_dim,
       obs_dim=obs_dim,
       history_length=history_length,
@@ -291,6 +302,7 @@ def make_vision_task(
     extract_training_goal=None,
     sense_goal=sense,
     sense_lag=lag,
+    sense_offsets=camera.cfg.frame_offsets,
     sense_noise_dim=EPISODE_NOISE_DIM,
     build_encoder=build_encoder,
     normalize_goal=False,
@@ -348,6 +360,11 @@ def resolve_task_specs(
     if not isinstance(command, TerrainMotionCommand):
       raise ValueError("the vision task needs an env with box terrain")
     vision = tasks.vision
+    if getattr(command, "classroom", False):
+      camera = DepthCamera.classroom(env, vision.camera)
+      return [
+        make_vision_task(camera, command.direction, vision.feature_dim, vision.lag)
+      ]
     camera = DepthCamera(env, command.terrain_table, vision.camera)
     specs.append(
       make_vision_task(camera, command.direction, vision.feature_dim, vision.lag)

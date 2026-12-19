@@ -138,3 +138,25 @@ A bundle or a directory of pairs from elsewhere is converted with
 uv run svm convert --input <directory of *_motion.npz and *_terrain.npy> \
   --output-dir data/my_clips --prefix <group>
 ```
+
+## Five-view depth observations
+
+The `five-view` recipe uses the vision encoder for every environment. Its
+depth input is flattened from `(batch, 5, 3, 32, 48)` in front, back, left,
+right, up order. Each view sees three frames, newest first. A common lag
+of 3 or 4 control steps applies to offsets 0, 2 and 4. At 50 Hz the stack
+spans 80 ms. The first pose fills any missing history after reset.
+
+The four horizontal cameras cover 100° horizontally and 110° vertically.
+The upward camera covers 100° on both axes. Depth along each optical axis
+is clipped to 0.1–6 m and normalized before entering the CNN. A shared
+three-channel CNN produces 64 features per direction, fused to 128 features.
+The command follows the 23,040 depth values.
+
+Pass `--recipe five-view` to `svm train` for the existing clip-based vision
+task. This selects the sensor and policy architecture. The clip set supplies
+the terrain and direction commands. For the standalone 10 m classroom,
+`DepthCamera.classroom(env)` uses the same rig with terrain ID zero, all
+18 obstacles and a finite floor. Use room-local poses with that camera.
+Single-view vision weights and physical single-camera drivers do not supply
+the five-view interface.

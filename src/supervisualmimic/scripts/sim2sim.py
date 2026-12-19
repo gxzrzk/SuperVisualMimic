@@ -215,16 +215,26 @@ class Player:
 
     camera = meta["camera"]
     self._camera = camera
-    (fx, fy), (cx, cy) = camera["focal"], camera["center"]
+    self._offsets = camera.get("frame_offsets", [0])
+    self._views = len(camera.get("views", ["front"]))
+    cx, cy = camera["center"]
     v, u = np.meshgrid(
       np.arange(camera["height"]) + 0.5, np.arange(camera["width"]) + 0.5, indexing="ij"
     )
-    rays = np.stack([np.ones_like(u), -(u - cx) / fx, -(v - cy) / fy], axis=-1)
-    rays = rays.reshape(-1, 3)
-    self._ray_cos = 1.0 / np.linalg.norm(rays, axis=1)
-    c, s = math.cos(camera["pitch"]), math.sin(camera["pitch"])
-    mount = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
-    self._rays = (rays * self._ray_cos[:, None]) @ mount.T
+    projections = camera.get("projections", [(0.0, camera["pitch"], *camera["focal"])])
+    directions, cosines = [], []
+    for yaw, pitch, fx, fy in projections:
+      rays = np.stack(
+        [np.ones_like(u), -(u - cx) / fx, -(v - cy) / fy], axis=-1
+      ).reshape(-1, 3)
+      cosine = 1.0 / np.linalg.norm(rays, axis=1)
+      c, s = math.cos(pitch), math.sin(pitch)
+      a, b = math.cos(yaw), math.sin(yaw)
+      mount = np.array([[a * c, -b, a * s], [b * c, a, b * s], [-s, 0.0, c]])
+      directions.append((rays * cosine[:, None]) @ mount.T)
+      cosines.append(cosine)
+    self._rays = np.concatenate(directions)
+    self._ray_cos = np.concatenate(cosines)
     self._mount_pos = np.array(camera["pos"])
     self._lag = tuple(camera["lag"])
     capsules = meta["capsules"]
@@ -343,7 +353,9 @@ class Player:
       distance = np.minimum(distance, self._cast_at_geoms(origin, directions))
     metres = (distance * self._ray_cos).clip(camera["near"], camera["far"])
     if noisy:
-      image = torch.from_numpy(metres).float().view(1, camera["height"], -1)
+      image = (
+        torch.from_numpy(metres).float().view(-1, camera["height"], camera["width"])
+      )
       offset = image_offset(torch.from_numpy(self._episode_noise).float()[None])
       metres = self._noise(image, offset).flatten().numpy().astype(np.float64)
     return (metres - camera["near"]) / (camera["far"] - camera["near"]) - 0.5
@@ -381,13 +393,22 @@ class Player:
     low, high = self._lag
     image = self.depth(noisy=False)
     if not self._images:
-      self._images = [image] * (high + 1)
+      self._images = [image] * (high + self._offsets[-1] + 1)
     else:
       self._images = [*self._images[1:], image]
-    seen = self._images[high - int(self._rng.integers(low, high + 1))]
+    lag = int(self._rng.integers(low, high + 1))
+    seen = np.stack(
+      [
+        self._images[-1 - lag - offset].reshape(self._views, -1)
+        for offset in self._offsets
+      ],
+      axis=1,
+    ).ravel()
     if self.cfg.noise:
       seen = self._renoise(seen)
-    self.image = seen
+    height, width = self._camera["height"], self._camera["width"]
+    stack = seen.reshape(self._views, len(self._offsets), height, width)
+    self.image = stack[:, 0].transpose(1, 0, 2).reshape(height, -1)
     action = self.policy(self._history, seen, command)
     self.apply(action)
     return action
@@ -398,7 +419,9 @@ class Player:
     span = camera["far"] - camera["near"]
     metres = torch.from_numpy((image + 0.5) * span + camera["near"]).float()
     offset = image_offset(torch.from_numpy(self._episode_noise).float()[None])
-    noisy = self._noise(metres.view(1, camera["height"], -1), offset).flatten()
+    noisy = self._noise(
+      metres.view(-1, camera["height"], camera["width"]), offset
+    ).flatten()
     return (noisy.numpy().astype(np.float64) - camera["near"]) / span - 0.5
 
   def policy(self, history: np.ndarray, image: np.ndarray, command: int) -> np.ndarray:

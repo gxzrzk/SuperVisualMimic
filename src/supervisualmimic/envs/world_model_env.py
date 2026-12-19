@@ -24,6 +24,10 @@ import torch
 from tensordict import TensorDict
 
 from supervisualmimic.replay_buffer import ReplayBuffer
+from supervisualmimic.tasks.classroom_rewards import (
+  classroom_rewards,
+  simulation_reward,
+)
 
 if TYPE_CHECKING:
   from supervisualmimic.models import Dynamics
@@ -69,6 +73,18 @@ class WorldModelEnv(ABC):
     self.max_step_reward = env.unwrapped.step_dt * sum(
       term.weight for term in env.cfg.rewards.values() if term.weight > 0.0
     )
+
+    self._classroom_inputs = None
+    classroom = env.cfg.rewards.get("classroom")
+    if classroom is not None and classroom.func is simulation_reward:
+      self._classroom_inputs = classroom.params["imagined_inputs"]
+      self._classroom_weight = classroom.weight
+      self._classroom_dt = env.unwrapped.step_dt
+      # Replace the unit term in the ceiling by bounds on forward progress,
+      # heading error reduction (at most pi per step), hold and two distances.
+      dt = self._classroom_dt
+      ceiling = 1.5 * (1 + 1.5 * (0.5 * math.pi / dt + 0.05)) + 0.8 * 2
+      self.max_step_reward += dt * self._classroom_weight * (ceiling - 1)
 
     # Reference-motion buffers.
     self._num_actions = env.num_actions
@@ -245,6 +261,12 @@ class WorldModelEnv(ABC):
       ref_body_lin_vel_w,
       ref_body_ang_vel_w,
     )
+    if self._classroom_inputs is not None:
+      bodies = self.representation.world_frame_bodies(next_aux_state, next_rep_state)
+      step = self._classroom_inputs(self, bodies[0])
+      terms = classroom_rewards(step, *bodies, self._classroom_dt)
+      reward = reward + self._classroom_weight * self._classroom_dt * terms.total()
+      term_prob = torch.where(terms.collision, 1.0, term_prob)
     return next_aux_state, next_rep_state, next_joint_state, term_prob, reward
 
   def _compute_term_prob(

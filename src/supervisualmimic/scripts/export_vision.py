@@ -137,7 +137,7 @@ class _Traced:
       qvel=data.qvel,
       ctrl=data.ctrl,
       actor_obs=obs["actor"],
-      depth_seen=self._policy.depth_image.flatten(start_dim=1),
+      depth_seen=inner.depth_input,
       depth_clean=self._camera(aux, joints, command.terrain_ids),
       command=command.direction[frames].argmax(dim=-1),
       frame=frames,
@@ -202,6 +202,10 @@ def _meta(env: Any, model: mujoco.MjModel, cfg: ExportConfig) -> dict:
       "body": camera_body,
       "pos": list(camera.pos),
       "pitch": camera.pitch,
+      "views": list(camera.views),
+      "projections": camera.projections(),
+      "frame_offsets": list(camera.frame_offsets),
+      "layout": "view,time,height,width",
       "height": camera.height,
       "width": camera.width,
       "focal": list(camera.focal),
@@ -246,7 +250,7 @@ def export(task_id: str, cfg: ExportConfig) -> None:
   camera = cfg.runner.tasks.vision.camera
   samples = (
     torch.zeros(1, meta["history_length"], meta["obs_dim"]),
-    torch.zeros(1, camera.height * camera.width),
+    torch.zeros(1, camera.num_pixels),
     torch.zeros(1, len(COMMAND_NAMES)),
   )
   torch.onnx.export(

@@ -626,8 +626,7 @@ class _Vision(NamedTuple):
   sense_goal: SenseGoal
   feed: SensorFeed
   """What the camera reads of the robot: its state some steps ago."""
-  image_shape: tuple[int, int]
-  """Height and width of the depth image that opens the sensed goal."""
+  camera: DepthCameraCfg
   hold: Steering | None = None
   """Gives the direction commands that close the sensed goal, when set."""
 
@@ -663,11 +662,13 @@ class _ActorPolicy:
     self._vision = vision
     self._sim_ctx: torch.Tensor | None = None
     self._history: torch.Tensor | None = None
+    self.depth_input: torch.Tensor | None = None
     self.depth_image: torch.Tensor | None = None
 
   def reset(self) -> None:
     self._sim_ctx = self._wm.sim_context.read(self._env)
     self._history = None
+    self.depth_input = None
     self.depth_image = None
     if self._vision is not None:
       self._vision.feed.clear()
@@ -691,7 +692,7 @@ class _ActorPolicy:
     else:
       command = self._command
       assert isinstance(command, TerrainMotionCommand)
-      sense_goal, feed, (height, width), hold = self._vision
+      sense_goal, feed, camera, hold = self._vision
       feed.advance(
         representation.extract_aux_state(obs["full_state"]),
         representation.joint_pos(rep_state),
@@ -700,12 +701,23 @@ class _ActorPolicy:
       sensed = sense_goal(
         command.time_steps, seen_aux, seen_joints, command.terrain_ids, episode_noise
       )
+      self.depth_input = sensed[:, : camera.num_pixels]
+      stack = self.depth_input.reshape(
+        len(sensed),
+        len(camera.views),
+        len(camera.frame_offsets),
+        camera.height,
+        camera.width,
+      )
+      # Show the newest image of each view side by side. Steering uses the front.
+      self.depth_image = stack[:, :, 0].transpose(1, 2).flatten(2)
       if hold is not None:
-        image, direction = sensed[:, : height * width], sensed[:, height * width :]
+        image, direction = stack[:, 0, 0].flatten(1), sensed[:, camera.num_pixels :]
+        if seen_aux.ndim == 3:
+          seen_aux, seen_joints = seen_aux[:, 0], seen_joints[:, 0]
         yaw = heading_of(command.robot_anchor_quat_w)
         direction[:] = hold(direction, yaw, image, seen_aux, seen_joints)
       goal = {"vision": sensed}
-      self.depth_image = sensed[:, : height * width].view(-1, height, width)
     return self._actor(build_actor_obs_td(goal, self._history))
 
 
@@ -1110,8 +1122,7 @@ def load_policy(
       sense_goal = _swap_camera(
         sense_goal, base_env, camera_cfg, cfg.hide_boxes, cfg.mesh_robot
       )
-    image_shape = (camera_cfg.height, camera_cfg.width)
-    vision = _Vision(sense_goal, feed, image_shape, make_steering(base_env, cfg))
+    vision = _Vision(sense_goal, feed, camera_cfg, make_steering(base_env, cfg))
 
   header = {
     "interface": cfg.interface,

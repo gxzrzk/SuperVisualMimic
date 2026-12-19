@@ -159,12 +159,15 @@ class DepthEncoder(HistoryGoalEncoder):
     hidden_dims: tuple[int, ...],
     latent_dim: int,
     feature_dim: int,
+    views: int = 1,
+    frames: int = 1,
   ):
     super().__init__()
+    self._views, self._frames = views, frames
     self._image_shape = image_shape
-    self._num_pixels = image_shape[0] * image_shape[1]
+    self._num_pixels = views * frames * image_shape[0] * image_shape[1]
     self.cnn = nn.Sequential(
-      nn.Conv2d(1, 16, kernel_size=5, stride=2, padding=2),
+      nn.Conv2d(frames, 16, kernel_size=5, stride=2, padding=2),
       nn.ELU(inplace=True),
       nn.Conv2d(16, 32, kernel_size=3, stride=2, padding=1),
       nn.ELU(inplace=True),
@@ -173,8 +176,14 @@ class DepthEncoder(HistoryGoalEncoder):
       nn.Flatten(),
     )
     with torch.no_grad():
-      flat = self.cnn(torch.zeros(1, 1, *image_shape)).shape[1]
-    self.project = nn.Linear(flat, feature_dim)
+      flat = self.cnn(torch.zeros(1, frames, *image_shape)).shape[1]
+    # Each view sees the same temporal CNN. Ordered fusion preserves direction.
+    self.project = nn.Linear(flat, 64 if views > 1 else feature_dim)
+    self.fusion = (
+      nn.Sequential(nn.Linear(views * 64, feature_dim), nn.ELU())
+      if views > 1
+      else nn.Identity()
+    )
     self.mlp = build_mlp(
       feature_dim + command_dim + history_length * obs_dim,
       hidden_dims,
@@ -182,8 +191,9 @@ class DepthEncoder(HistoryGoalEncoder):
     )
 
   def embed(self, goal: torch.Tensor) -> torch.Tensor:
-    image = goal[:, : self._num_pixels].reshape(-1, 1, *self._image_shape)
+    image = goal[:, : self._num_pixels].reshape(-1, self._frames, *self._image_shape)
     feature = torch.nn.functional.elu(self.project(self.cnn(image)))
+    feature = self.fusion(feature.reshape(goal.shape[0], -1))
     return torch.cat([feature, goal[:, self._num_pixels :]], dim=-1)
 
   def head(self, embedding: torch.Tensor, history: torch.Tensor) -> torch.Tensor:

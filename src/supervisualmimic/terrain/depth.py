@@ -58,12 +58,79 @@ class DepthCameraCfg:
   """Whether the robot's own bodies are in the image, each as a capsule fitted
   to its visual meshes. The body the camera rides on is left out."""
   noise: DepthNoiseCfg = field(default_factory=DepthNoiseCfg)
-  """What a real camera adds. A noisy image is not clipped to ``[-0.5, 0.5]``
-  again, as PHP's is not."""
+  five_views: bool = False
+  frame_offsets: tuple[int, ...] = (0,)
+  """Control steps before the latest delayed observation, newest first."""
+
+  def __post_init__(self):
+    if (
+      not self.frame_offsets
+      or self.frame_offsets[0] != 0
+      or tuple(sorted(set(self.frame_offsets))) != self.frame_offsets
+    ):
+      raise ValueError("Frame offsets must start at zero and increase strictly")
+
+  @classmethod
+  def five_view(cls) -> DepthCameraCfg:
+    """Four horizontal views (100 x 110 degrees) and an upward 100 x 100 view."""
+    return cls(
+      five_views=True,
+      frame_offsets=(0, 2, 4),
+      height=32,
+      width=48,
+      focal=(24 / math.tan(math.radians(50)), 16 / math.tan(math.radians(55))),
+      center=(24.0, 16.0),
+      pitch=0.0,
+      near=0.1,
+      far=6.0,
+      sees_robot=True,
+      noise=DepthNoiseCfg(enabled=True),
+    )
+
+  @property
+  def views(self) -> tuple[str, ...]:
+    return ("front", "back", "left", "right", "up") if self.five_views else ("front",)
+
+  @property
+  def num_pixels(self) -> int:
+    return self.width * self.height * len(self.views) * len(self.frame_offsets)
+
+  def projections(self) -> list[tuple[float, float, float, float]]:
+    """Yaw left, pitch down (radians), fx and fy for each ordered view."""
+    if not self.five_views:
+      return [(0.0, self.pitch, *self.focal)]
+    return [
+      (yaw, self.pitch, *self.focal)
+      for yaw in (0.0, math.pi, math.pi / 2, -math.pi / 2)
+    ] + [(0.0, -math.pi / 2, self.focal[0], self.focal[0] * self.height / self.width)]
+
+
+def camera_rays(cfg: DepthCameraCfg) -> tuple[torch.Tensor, torch.Tensor]:
+  """Unit rays in torso coordinates and each pixel's optical-axis cosine."""
+  cx, cy = cfg.center
+  v, u = torch.meshgrid(
+    torch.arange(cfg.height) + 0.5, torch.arange(cfg.width) + 0.5, indexing="ij"
+  )
+  directions, cosines = [], []
+  for yaw, pitch, fx, fy in cfg.projections():
+    rays = torch.stack(
+      [torch.ones_like(u), -(u - cx) / fx, -(v - cy) / fy], dim=-1
+    ).reshape(-1, 3)
+    cosine = 1.0 / rays.norm(dim=-1)
+    c, s = math.cos(pitch), math.sin(pitch)
+    a, b = math.cos(yaw), math.sin(yaw)
+    mount = torch.tensor([[a * c, -b, a * s], [b * c, a, b * s], [-s, 0.0, c]])
+    directions.append((rays * cosine[:, None]) @ mount.T)
+    cosines.append(cosine)
+  return torch.cat(directions), torch.cat(cosines)
 
 
 def cast_rays(
-  origin: torch.Tensor, directions: torch.Tensor, boxes: torch.Tensor
+  origin: torch.Tensor,
+  directions: torch.Tensor,
+  boxes: torch.Tensor,
+  *,
+  ground_plane: bool = True,
 ) -> torch.Tensor:
   """Distance (B, R) along each ray to the nearest of ``boxes`` (B, K, 10) or to
   the ground plane, ``_NO_HIT`` where it meets neither. The rays of batch entry
@@ -92,6 +159,8 @@ def cast_rays(
   enter = torch.maximum(torch.maximum(enter_x, enter_y), enter_z).clamp(min=0.0)
   leave = torch.minimum(torch.minimum(leave_x, leave_y), leave_z)
   to_box = torch.where(leave >= enter, enter, _NO_HIT).amin(dim=-1)
+  if not ground_plane:
+    return to_box
 
   down = directions[..., 2]
   to_ground = torch.where(
@@ -155,12 +224,15 @@ _compiled_cast_rays_at_capsules = torch.compile(cast_rays_at_capsules)
 
 
 def _cast(
-  origin: torch.Tensor, directions: torch.Tensor, boxes: torch.Tensor
+  origin: torch.Tensor,
+  directions: torch.Tensor,
+  boxes: torch.Tensor,
+  ground_plane: bool = True,
 ) -> torch.Tensor:
   """``cast_rays``, compiled on the GPU."""
   if origin.is_cuda:
-    return _compiled_cast_rays(origin, directions, boxes)
-  return cast_rays(origin, directions, boxes)
+    return _compiled_cast_rays(origin, directions, boxes, ground_plane=ground_plane)
+  return cast_rays(origin, directions, boxes, ground_plane=ground_plane)
 
 
 def _cast_at_capsules(
@@ -177,8 +249,7 @@ def _cast_at_capsules(
 
 
 class DepthCamera(nn.Module):
-  """Depth image (B, height * width), row-major from the top-left pixel, that a
-  camera on the robot sees of its terrain. Each pixel is the distance along the
+  """Depth flattened from (batch, view, time, height, width). Each pixel is the distance along the
   optical axis, clipped to the camera's range and scaled to ``[-0.5, 0.5]``.
 
   With ``cfg.sees_robot`` the robot's other bodies are in the image as capsules;
@@ -201,8 +272,11 @@ class DepthCamera(nn.Module):
     env: ManagerBasedRlEnv,
     terrain_table: torch.Tensor,
     cfg: DepthCameraCfg | None = None,
+    *,
+    ground_plane: bool = True,
   ) -> None:
     super().__init__()
+    self._ground_plane = ground_plane
     self.cfg = cfg = cfg or DepthCameraCfg()
     robot = env.scene["robot"]
     model = env.sim.mj_model
@@ -228,29 +302,18 @@ class DepthCamera(nn.Module):
       torch.tensor(rows, dtype=torch.long, device=device),
       device=str(device),
     )
-    self.num_pixels = cfg.height * cfg.width
+    self.num_pixels = cfg.num_pixels
     self._noise = None
     if cfg.noise.enabled:
       shape = (cfg.height, cfg.width)
       self._noise = DepthNoise(cfg.noise, cfg.far, shape).to(device)
 
-    # Pixel rays in the camera frame: x along the optical axis, y left, z up.
-    (fx, fy), (cx, cy) = cfg.focal, cfg.center
-    v, u = torch.meshgrid(
-      torch.arange(cfg.height) + 0.5, torch.arange(cfg.width) + 0.5, indexing="ij"
-    )
-    rays = torch.stack([torch.ones_like(u), -(u - cx) / fx, -(v - cy) / fy], dim=-1)
-    rays = rays.reshape(-1, 3)
-    ray_cos = 1.0 / rays.norm(dim=-1)
-    rays = rays * ray_cos[:, None]
-    # Into the body frame: the camera is the body frame pitched down.
-    c, s = math.cos(cfg.pitch), math.sin(cfg.pitch)
-    mount = torch.tensor([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+    rays, ray_cos = camera_rays(cfg)
 
     def buffer(name: str, value: torch.Tensor) -> None:
       self.register_buffer(name, value.to(device), persistent=False)
 
-    buffer("_rays", rays @ mount.T)
+    buffer("_rays", rays)
     buffer("_ray_cos", ray_cos)
     buffer("_mount_pos", torch.tensor(cfg.pos))
     buffer("_mount_tilt", torch.tensor(cfg.noise.mount_tilt))
@@ -260,6 +323,16 @@ class DepthCamera(nn.Module):
       buffer("_capsule_radius", torch.tensor(capsules.radius, dtype=torch.float32))
     # The terrain of every clip and variant; it belongs to the dataset.
     buffer("table", terrain_table)
+
+  @classmethod
+  def classroom(
+    cls, env: ManagerBasedRlEnv, cfg: DepthCameraCfg | None = None
+  ) -> DepthCamera:
+    """Use the static classroom in local coordinates, with terrain ID zero."""
+    from supervisualmimic.terrain.classroom import depth_boxes
+
+    table = torch.as_tensor(depth_boxes(), device=env.device).unsqueeze(0)
+    return cls(env, table, cfg or DepthCameraCfg.five_view(), ground_plane=False)
 
   def _body_poses(
     self, aux_state: torch.Tensor, joint_pos: torch.Tensor
@@ -312,6 +385,26 @@ class DepthCamera(nn.Module):
     """The image for the robot at ``aux_state``/``joint_pos`` on the terrains
     ``terrain_ids`` (B,). It carries no gradient. A noisy camera needs
     ``episode_noise`` (B, EPISODE_NOISE_DIM), what stays fixed over an episode."""
+    if aux_state.ndim == 3:
+      # Render one time slice at a time to bound ray/capsule working memory.
+      if aux_state.shape[1] != len(self.cfg.frame_offsets):
+        raise ValueError("Camera history length does not match frame offsets")
+      frames = [
+        self._render(aux_state[:, t], joint_pos[:, t], terrain_ids, episode_noise).view(
+          len(aux_state), len(self.cfg.views), -1
+        )
+        for t in range(aux_state.shape[1])
+      ]
+      return torch.stack(frames, dim=2).flatten(1)
+    return self._render(aux_state, joint_pos, terrain_ids, episode_noise)
+
+  def _render(
+    self,
+    aux_state: torch.Tensor,
+    joint_pos: torch.Tensor,
+    terrain_ids: torch.Tensor,
+    episode_noise: torch.Tensor | None,
+  ) -> torch.Tensor:
     body_pos, body_quat = self._body_poses(aux_state, joint_pos)
     rotation = matrix_from_quat(body_quat[:, 0])
     mount_pos, rays = self._mount_pos, self._rays
@@ -324,7 +417,7 @@ class DepthCamera(nn.Module):
       rays = rays @ matrix_from_quat(quat_from_euler_xyz(*tilt)).transpose(1, 2)
     origin = body_pos[:, 0] + (rotation @ mount_pos.unsqueeze(-1)).squeeze(-1)
     directions = rays @ rotation.transpose(1, 2)
-    distance = _cast(origin, directions, self.table[terrain_ids])
+    distance = _cast(origin, directions, self.table[terrain_ids], self._ground_plane)
     if self.cfg.sees_robot:
       to_robot = self._cast_at_robot(
         origin, directions, body_pos[:, 1:], body_quat[:, 1:], aux_state, joint_pos
@@ -333,5 +426,6 @@ class DepthCamera(nn.Module):
     depth = (distance * self._ray_cos).clamp(self.cfg.near, self.cfg.far)
     if self._noise is not None and episode_noise is not None:
       image = depth.view(-1, self.cfg.height, self.cfg.width)
-      depth = self._noise(image, image_offset(episode_noise)).flatten(1)
+      offset = image_offset(episode_noise).repeat_interleave(len(self.cfg.views))
+      depth = self._noise(image, offset).reshape(len(aux_state), -1)
     return (depth - self.cfg.near) / (self.cfg.far - self.cfg.near) - 0.5

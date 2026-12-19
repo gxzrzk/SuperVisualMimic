@@ -99,6 +99,14 @@ def _no_tracker() -> SuperVisualMimicRunnerCfg:
   )
 
 
+def _five_view() -> SuperVisualMimicRunnerCfg:
+  cfg = _no_tracker()
+  cfg.tasks = replace(
+    cfg.tasks, vision=replace(cfg.tasks.vision, camera=DepthCameraCfg.five_view())
+  )
+  return cfg
+
+
 def _tracker() -> SuperVisualMimicRunnerCfg:
   return _model(
     SuperVisualMimicRunnerCfg,
@@ -168,6 +176,11 @@ RECIPES: dict[str, Recipe] = {
       "the method with the depth encoder driving every robot",
       _no_tracker,
       hours=10.4,
+    ),
+    Recipe(
+      "five-view",
+      "vision-only policy with five depth views and three frames per view",
+      _five_view,
     ),
     Recipe(
       "robust",
@@ -242,9 +255,8 @@ def describe() -> str:
   lines = []
   for recipe in RECIPES.values():
     kind = "baseline" if recipe.baseline else "method  "
-    lines.append(
-      f"  {recipe.name:<{width}}  {kind}  {recipe.hours:>4.1f} h  {recipe.summary}"
-    )
+    runtime = f"{recipe.hours:>4.1f} h" if recipe.hours else "   n/a"
+    lines.append(f"  {recipe.name:<{width}}  {kind}  {runtime}  {recipe.summary}")
   return "\n".join(lines)
 
 
