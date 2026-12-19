@@ -1,0 +1,28 @@
+<mujoco model="classroom">
+  <compiler angle="radian"/>
+
+  <worldbody>
+    <geom name="classroom_floor" size="5 5 0.05" pos="0 0 -0.05" type="box" rgba="0.88 0.87 0.82 1"/>
+    <geom name="classroom_desk_01" size="0.6 0.4 0.38" pos="-3.2 -3.6 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_01" size="0.25 0.25 0.45" pos="-3.2 -2.65 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_02" size="0.6 0.4 0.38" pos="0 -3.6 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_02" size="0.25 0.25 0.45" pos="0 -2.65 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_03" size="0.6 0.4 0.38" pos="3.2 -3.6 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_03" size="0.25 0.25 0.45" pos="3.2 -2.65 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_04" size="0.6 0.4 0.38" pos="-3.2 -0.4 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_04" size="0.25 0.25 0.45" pos="-3.2 0.55 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_05" size="0.6 0.4 0.38" pos="0 -0.4 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_05" size="0.25 0.25 0.45" pos="0 0.55 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_06" size="0.6 0.4 0.38" pos="3.2 -0.4 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_06" size="0.25 0.25 0.45" pos="3.2 0.55 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_07" size="0.6 0.4 0.38" pos="-3.2 2.8 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_07" size="0.25 0.25 0.45" pos="-3.2 3.75 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_08" size="0.6 0.4 0.38" pos="0 2.8 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_08" size="0.25 0.25 0.45" pos="0 3.75 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <geom name="classroom_desk_09" size="0.6 0.4 0.38" pos="3.2 2.8 0.38" type="box" rgba="0.72 0.47 0.24 1"/>
+    <geom name="classroom_chair_09" size="0.25 0.25 0.45" pos="3.2 3.75 0.45" type="box" rgba="0.2 0.46 0.65 1"/>
+    <camera name="top" pos="0 0 13" fovy="46"/>
+    <camera name="overview" quat="0.92388 0.382683 0 0" pos="0 -12 12" fovy="48"/>
+    <light pos="0 0 6" type="directional"/>
+  </worldbody>
+</mujoco>

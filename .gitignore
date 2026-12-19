@@ -12,7 +12,9 @@ dist/
 .env
 
 # What `svm download` and the PHP baseline fetch
-/data/
+/data/*
+!/data/classroom/
+!/data/dodge_new/
 /external/
 /downloads/
 
