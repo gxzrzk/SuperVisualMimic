@@ -381,22 +381,47 @@ class DepthCamera(nn.Module):
     joint_pos: torch.Tensor,
     terrain_ids: torch.Tensor,
     episode_noise: torch.Tensor | None = None,
+    dynamic_boxes: torch.Tensor | None = None,
+    *,
+    noisy_rows: int | None = None,
   ) -> torch.Tensor:
     """The image for the robot at ``aux_state``/``joint_pos`` on the terrains
     ``terrain_ids`` (B,). It carries no gradient. A noisy camera needs
     ``episode_noise`` (B, EPISODE_NOISE_DIM), what stays fixed over an episode."""
+    # Noisy rows are a contiguous prefix. A zero pose perturbation gives the
+    # nominal camera for the suffix, whose pixels bypass DepthNoise below.
+    if noisy_rows is None:
+      noisy_rows = len(aux_state)
+    elif not 0 <= noisy_rows <= len(aux_state):
+      raise ValueError("noisy_rows must be within the camera batch")
+    elif 0 < noisy_rows < len(aux_state) and episode_noise is not None:
+      episode_noise = torch.nn.functional.pad(
+        episode_noise[:noisy_rows], (0, 0, 0, len(aux_state) - noisy_rows)
+      )
     if aux_state.ndim == 3:
       # Render one time slice at a time to bound ray/capsule working memory.
       if aux_state.shape[1] != len(self.cfg.frame_offsets):
         raise ValueError("Camera history length does not match frame offsets")
       frames = [
-        self._render(aux_state[:, t], joint_pos[:, t], terrain_ids, episode_noise).view(
-          len(aux_state), len(self.cfg.views), -1
-        )
+        self._render(
+          aux_state[:, t],
+          joint_pos[:, t],
+          terrain_ids,
+          episode_noise,
+          None if dynamic_boxes is None else dynamic_boxes[:, t],
+          noisy_rows=noisy_rows,
+        ).view(len(aux_state), len(self.cfg.views), -1)
         for t in range(aux_state.shape[1])
       ]
       return torch.stack(frames, dim=2).flatten(1)
-    return self._render(aux_state, joint_pos, terrain_ids, episode_noise)
+    return self._render(
+      aux_state,
+      joint_pos,
+      terrain_ids,
+      episode_noise,
+      dynamic_boxes,
+      noisy_rows=noisy_rows,
+    )
 
   def _render(
     self,
@@ -404,11 +429,14 @@ class DepthCamera(nn.Module):
     joint_pos: torch.Tensor,
     terrain_ids: torch.Tensor,
     episode_noise: torch.Tensor | None,
+    dynamic_boxes: torch.Tensor | None = None,
+    *,
+    noisy_rows: int,
   ) -> torch.Tensor:
     body_pos, body_quat = self._body_poses(aux_state, joint_pos)
     rotation = matrix_from_quat(body_quat[:, 0])
     mount_pos, rays = self._mount_pos, self._rays
-    if self._noise is not None:
+    if noisy_rows and self._noise is not None:
       if episode_noise is None:
         raise ValueError("a noisy camera needs the episode's noise")
       # The camera sits a little off its mount, and looks a little off its axis.
@@ -417,15 +445,25 @@ class DepthCamera(nn.Module):
       rays = rays @ matrix_from_quat(quat_from_euler_xyz(*tilt)).transpose(1, 2)
     origin = body_pos[:, 0] + (rotation @ mount_pos.unsqueeze(-1)).squeeze(-1)
     directions = rays @ rotation.transpose(1, 2)
-    distance = _cast(origin, directions, self.table[terrain_ids], self._ground_plane)
+    boxes = self.table[terrain_ids]
+    if dynamic_boxes is not None:
+      boxes = torch.cat((boxes, dynamic_boxes), dim=1)
+    distance = _cast(origin, directions, boxes, self._ground_plane)
     if self.cfg.sees_robot:
       to_robot = self._cast_at_robot(
         origin, directions, body_pos[:, 1:], body_quat[:, 1:], aux_state, joint_pos
       )
       distance = torch.minimum(distance, to_robot)
     depth = (distance * self._ray_cos).clamp(self.cfg.near, self.cfg.far)
-    if self._noise is not None and episode_noise is not None:
-      image = depth.view(-1, self.cfg.height, self.cfg.width)
-      offset = image_offset(episode_noise).repeat_interleave(len(self.cfg.views))
-      depth = self._noise(image, offset).reshape(len(aux_state), -1)
+    if noisy_rows and self._noise is not None and episode_noise is not None:
+      image = depth[:noisy_rows].view(-1, self.cfg.height, self.cfg.width)
+      offset = image_offset(episode_noise[:noisy_rows]).repeat_interleave(
+        len(self.cfg.views)
+      )
+      noisy = self._noise(image, offset).reshape(noisy_rows, -1)
+      depth = (
+        noisy
+        if noisy_rows == len(aux_state)
+        else torch.cat((noisy, depth[noisy_rows:]))
+      )
     return (depth - self.cfg.near) / (self.cfg.far - self.cfg.near) - 0.5

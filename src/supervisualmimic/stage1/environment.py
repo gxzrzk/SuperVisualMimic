@@ -1,4 +1,4 @@
-"""Static classroom with walk-pose initialization and waypoint commands."""
+"""Teacher-guided classroom tracking for both policy encoders."""
 
 from dataclasses import fields
 
@@ -8,27 +8,25 @@ from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.sensor import ContactMatch
 from mjlab.tasks.tracking.mdp.commands import MotionCommand
-from mjlab.utils.lab_api.math import (
-  matrix_from_quat,
-  quat_apply,
-  quat_from_euler_xyz,
-  quat_mul,
-)
+from mjlab.utils.lab_api.math import matrix_from_quat
 
-from supervisualmimic.navigation import NavigationCfg, TeacherGoalCommand
+from supervisualmimic.navigation import NavigationCfg
+from supervisualmimic.teacher import ClassroomTeacher
 from supervisualmimic.terrain.classroom import FURNITURE, add_classroom, terrain_boxes
 from supervisualmimic.terrain.command import (
   TerrainMotionCommand,
   TerrainMotionCommandCfg,
-  heading_of,
 )
+from supervisualmimic.utils.tracking_reward import tracking_reward
 
 from .contacts import FurnitureContactCfg, wall_hit
-from .rewards import NavigationReward
+from .reference import GOAL_DIM, reference_window, targets
 
 
 class ClassroomCommand(TerrainMotionCommand):
+  teacher_cls = ClassroomTeacher
   classroom = True
+  motion_goal_dim = GOAL_DIM
 
   def __init__(self, cfg, env):
     MotionCommand.__init__(self, cfg, env)
@@ -37,74 +35,69 @@ class ClassroomCommand(TerrainMotionCommand):
     ).unsqueeze(0)
     self.terrain_ids = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
     self.boxes = self.terrain_table.expand(self.num_envs, -1, -1)
-    self.teacher = TeacherGoalCommand(
-      self.num_envs,
-      NavigationCfg(seed=env.cfg.seed),
-      device=self.device,
-      dt=env.step_dt,
+    if self.num_envs % 2 or abs(env.step_dt - 0.02) > 1e-6:
+      raise ValueError("Joint training requires equal halves and 50 Hz control")
+    self.ids = torch.arange(self.num_envs, device=self.device)
+    self.teacher = self.teacher_cls(
+      self.num_envs, device=self.device, seed=env.cfg.seed
     )
-    self.direction = self.teacher.state.command
-    self.reward = NavigationReward(self, env.step_dt)
-    self.previous = env.sim.data.qpos[:, :7].clone()
-    self.history = self.direction.new_zeros(self.num_envs, self.reward.window, 2)
-    self.turning = self.terrain_ids.bool()
+    self.direction = self.teacher.command
     self.finished = self.terrain_ids.clone()
     self.metrics.clear()
+    # Observation shape inference runs before the first environment reset.
+    self.window = reference_window(self.teacher)
+    self.window[..., 3] = 1
+
+  # The original tracking terminations read the pelvis target for this action.
+  @property
+  def anchor_pos_w(self):
+    return self.window[:, -1, :3]
+
+  @property
+  def anchor_quat_w(self):
+    return self.window[:, -1, 3:7]
+
+  def _refresh(self):
+    self.time_steps.copy_(self.teacher.frame)
+    self.window = reference_window(self.teacher)
 
   def _resample_command(self, env_ids):
-    ids = env_ids
-    self.set_time_steps(
-      ids, torch.randint(self.motion.time_step_total, (len(ids),), device=self.device)
-    )
-    xy, yaw = self.teacher.reset(ids)
-    pos = self.body_pos_w[ids, 0]
-    pos[:, :2] = xy
-    q = self.body_quat_w[ids, 0]
-    zero = torch.zeros_like(yaw)
-    rotation = quat_from_euler_xyz(zero, zero, yaw - heading_of(q))
+    pose = self.teacher.reset(env_ids)
+    zero = torch.zeros_like(pose[:, :3])
     self._write_reference_state_to_sim(
-      ids,
-      pos,
-      quat_mul(rotation, q),
-      quat_apply(rotation, self.body_lin_vel_w[ids, 0]),
-      quat_apply(rotation, self.body_ang_vel_w[ids, 0]),
-      self.joint_pos[ids],
-      self.joint_vel[ids],
+      env_ids,
+      pose[:, :3],
+      pose[:, 3:7],
+      zero,
+      zero,
+      pose[:, 7:],
+      self.teacher.dq[env_ids, 0],
     )
-    self.previous[ids] = self._env.sim.data.qpos[ids, :7]
-    self.history[ids] = 0
-    self.turning[ids] = False
+    self._refresh()
 
   def _update_metrics(self):
     pass
 
   def _update_command(self, env_ids=None):
-    t = self.teacher
-    ids = t.ids if env_ids is None else env_ids
+    ids = self.ids if env_ids is None else env_ids
     ids = ids[self._env.episode_length_buf[ids] > 0]
     self.finished.zero_()
     if len(ids):
-      before = t.state.goals_reached[ids]
-      t.state.steps[ids] += 1
-      t._update(
-        ids,
-        self.robot_body_pos_w[ids, 0, :2],
-        heading_of(self.robot_body_quat_w[ids, 0]),
+      reached = self.teacher.nav.state.goals_reached
+      before = reached[ids]
+      self.teacher.step(
+        self._env.sim.data.qpos[:, :36],
+        joint_velocity=self.robot_joint_vel,
+        velocity_xy=self.robot_body_lin_vel_w[:, 0, :2],
+        ids=ids,
       )
-      self.finished[ids] = t.state.goals_reached[ids] - before
+      self.finished[ids] = reached[ids] - before
+    self._refresh()
 
 
 class ClassroomCfg(TerrainMotionCommandCfg):
   def build(self, env):
     return ClassroomCommand(self, env)
-
-
-def low(env, threshold):
-  return env.scene["robot"].data.root_link_pos_w[:, 2] < threshold
-
-
-def tilt(env, threshold):
-  return -env.scene["robot"].data.projected_gravity_b[:, 2] < threshold
 
 
 def outside(env):
@@ -113,7 +106,6 @@ def outside(env):
 
 def score(env):
   c = env.command_manager.get_term("motion")
-  s = c.teacher.state
   a = env.action_manager
   bodies = (
     c.robot_body_pos_w,
@@ -121,32 +113,37 @@ def score(env):
     c.robot_body_lin_vel_w,
     c.robot_body_ang_vel_w,
   )
-  current = env.sim.data.qpos[:, :7]
-  result, c.terms, c.history = c.reward(
-    c.previous,
-    current,
-    bodies,
-    c.robot_joint_pos,
-    a.action,
-    a.prev_action,
-    s.command,
-    s.velocity_reward_scale,
-    c.history,
-    c.turning,
-    wall_hit(env),
+  # MuJoCo's reward manager applies dt once after this call.
+  dt = env.step_dt
+  c.score = (
+    tracking_reward(
+      env.sim.data.qpos[:, :7],
+      *bodies,
+      torch.cat((c.robot_joint_pos, c.robot_joint_vel), -1),
+      a.action,
+      a.prev_action,
+      *targets(c.motion.fk, c.window, dt),
+      c.robot.data.soft_joint_pos_limits[0],
+      dt,
+    )
+    / dt
   )
-  c.previous.copy_(current)
-  c.turning = c.terms.turning
-  return result
+  return c.score
 
 
 def goal_command(env):
   return env.command_manager.get_term("motion").direction
 
 
-def configure(env, cfg, args):
-  env.observations["goal"].terms = {"navigation": ObservationTermCfg(func=goal_command)}
-  cfg.init_from = str(args.checkpoint)
+def configure(env, cfg, *, terrain_probes=False):
+  env.observations["goal"].terms = {
+    "teacher_command": ObservationTermCfg(func=goal_command)
+  }
+  cfg.slot_mix = (
+    {"motion": 0.5, "vision": 0.5} if cfg.tasks.vision.enabled else {"motion": 1.0}
+  )
+  cfg.enable_terrain_probes = terrain_probes
+  cfg.wm_terrain_features = cfg.enable_terrain_probes
   cfg.sampling_mode = "uniform"
   env.scene.terrain = None
   env.scene.entities = {"robot": env.scene.entities["robot"]}
@@ -170,11 +167,12 @@ def configure(env, cfg, args):
     **{f.name: getattr(old, f.name) for f in fields(old)}
   )
   env.episode_length_s = NavigationCfg().episode_seconds
-  env.rewards = {"navigation": RewardTermCfg(func=score, weight=1.0)}
+  env.rewards = {"tracking": RewardTermCfg(func=score, weight=1.0)}
   env.terminations = {
-    "time_out": env.terminations["time_out"],
-    "anchor_pos": TerminationTermCfg(func=low, params={"threshold": 0.45}),
-    "anchor_ori": TerminationTermCfg(func=tilt, params={"threshold": 0.65}),
+    **{
+      key: env.terminations[key]
+      for key in ("time_out", "anchor_pos", "anchor_ori", "anchor_far")
+    },
     "outside": TerminationTermCfg(func=outside),
     "classroom_collision": TerminationTermCfg(func=wall_hit),
   }

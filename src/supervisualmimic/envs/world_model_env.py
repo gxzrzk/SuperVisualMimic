@@ -60,11 +60,13 @@ class WorldModelEnv(ABC):
     self.dynamics = dynamics
     self.representation = representation
     self.terrain = terrain
+    self.terrain_ids: torch.Tensor | None = None
     # The critic reads the dynamics' terrain features unless it is given its own.
     self.critic_terrain = critic_terrain if critic_terrain is not None else terrain
     self.num_envs = batch_size
     self.replay_buffer = replay_buffer
     self.history_length = history_length
+    self.state_history_length = history_length
     # Whether actions reach the motors late; then the model reads the action
     # still in force as well (see ``tasks/action_delay.py``).
     self._delayed = getattr(dynamics, "delayed", False) is True
@@ -142,8 +144,7 @@ class WorldModelEnv(ABC):
       batch["held_action"].detach() if self._delayed else None
     )
     self.sim_ctx = batch["sim_ctx"]
-    if self.terrain is not None:
-      self.terrain_ids = batch["terrain_id"]
+    self.terrain_ids = batch.get("terrain_id", None)
     self._update_terrain()
     self._on_reset(batch)
     return self.get_observations()
@@ -178,15 +179,22 @@ class WorldModelEnv(ABC):
 
     return self.get_observations(), rewards, term_prob, {}
 
+  noise_mask: torch.Tensor | None = None
+
   def _synth_sensor(self) -> torch.Tensor:
     """Synthesize the actor's sensor from the current WM state."""
-    return self.representation.compute_actor_sensor(
+    sensor = self.representation.compute_actor_sensor(
       self.rep_state,
       self.sim_ctx,
       aux_state=self.aux_state,
       joint_state=self.joint_state,
       last_action=self.last_actions,
-      noisy=True,
+      noisy=self.noise_mask is None,
+    )
+    if self.noise_mask is None:
+      return sensor
+    return torch.where(
+      self.noise_mask, self.representation.add_proprio_noise(sensor), sensor
     )
 
   def _sensor_history(self) -> torch.Tensor:
@@ -298,7 +306,8 @@ class WorldModelEnv(ABC):
     self._update_goal()
     if self.history_length > 1:
       self._past_sensors = self._warmstart_past_sensors(
-        batch["sensor_window"], batch["pad_mask"]
+        batch["sensor_window"][:, -self.history_length :],
+        batch["pad_mask"][:, -self.history_length :],
       )
     self._latest_sensor = self._synth_sensor()
 
@@ -327,18 +336,18 @@ class WorldModelEnv(ABC):
   def sample_initial_states(self) -> TensorDict:
     """Sample initial state snapshots from the replay buffer.
 
-    With history_length > 1 the warm start draws the init state 1-step
+    With state_history_length > 1 the warm start draws the init state 1-step
     (H-independent) and keeps its real in-episode predecessors to seed the ring:
     ``sensor_window`` holds the H sensor frames ending at the init state, and
     ``pad_mask`` flags its clamp-padded slots. ``state_window`` holds the full
     states of the same frames, a clamp-padded slot repeating the episode's first.
     """
-    if self.history_length == 1:
+    if self.state_history_length == 1:
       batch = self.replay_buffer.sample(1, self.num_envs).squeeze(1)
       batch["state_window"] = batch["state"].unsqueeze(1)
       return batch
     window, padded = self.replay_buffer.sample_causal(
-      self.history_length, self.num_envs
+      self.state_history_length, self.num_envs
     )
     batch = window[:, -1]
     batch["sensor_window"] = window["actor_obs"]
@@ -353,6 +362,8 @@ class WorldModelEnv(ABC):
     episode start) share the oldest real frame's single noise realization, the
     way the real-sim ring's reset padding does."""
     noisy = self.representation.add_proprio_noise(sensor_window[:, :-1])
+    if self.noise_mask is not None:
+      noisy = torch.where(self.noise_mask[:, None], noisy, sensor_window[:, :-1])
     pad = pad_mask[:, :-1]  # padding is a leading run (sample_causal)
     first_real = (~pad).int().argmax(dim=1)
     shared = noisy[torch.arange(self.num_envs, device=self.device), first_real]

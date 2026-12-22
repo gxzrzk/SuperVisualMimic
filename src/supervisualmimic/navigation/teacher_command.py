@@ -52,14 +52,15 @@ class TeacherGoalCommand:
     return xy, yaw
 
   @torch.no_grad()
-  def step(self, xy: Tensor, yaw: Tensor) -> Tensor:
+  def step(self, xy: Tensor, yaw: Tensor, ids: Tensor | None = None) -> Tensor:
     """Return (B,2) [relative heading, speed]. State tensors update in place."""
     s = self.state
     if xy.shape != s.command.shape or yaw.shape != self.ids.shape:
       raise ValueError("Expected xy (num_envs, 2) and yaw (num_envs,)")
-    s.steps.add_((~s.timed_out).long())
-    s.timed_out.copy_(s.steps >= self.max_steps)
-    self._update(self.ids, xy.float(), yaw.float())
+    ids = self.ids if ids is None else ids
+    s.steps[ids] += (~s.timed_out[ids]).long()
+    s.timed_out[ids] = s.steps[ids] >= self.max_steps
+    self._update(ids, xy[ids].float(), yaw[ids].float())
     return s.command
 
   def _update(self, ids: Tensor, xy: Tensor, yaw: Tensor):

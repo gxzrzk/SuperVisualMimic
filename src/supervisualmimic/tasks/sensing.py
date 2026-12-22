@@ -92,6 +92,7 @@ class SensorFeed:
     if len(self._offsets) > 1:
       index = torch.stack([index - offset for offset in self._offsets], dim=1)
       rows = rows[:, None]
+    self.last_lags = self.max_lag - index
     return self._aux[rows, index], self._joints[rows, index], self._noise
 
   def _draw_noise(self, rows: int, device: torch.device) -> torch.Tensor:

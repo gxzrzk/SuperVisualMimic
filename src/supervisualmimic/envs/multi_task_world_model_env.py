@@ -54,11 +54,6 @@ class MultiTaskWorldModelEnv(WorldModelEnv):
     self._slots = slots or {}
     # What the sensors of a sensed goal read of the imagined robot.
     self._feed = make_sensor_feed(task_specs)
-    if self._feed is not None and self._feed.max_lag >= history_length:
-      raise ValueError(
-        f"a sensor {self._feed.max_lag} steps late needs a longer history than "
-        f"{history_length}: a rollout starts from the states that led up to it"
-      )
     super().__init__(
       dynamics=dynamics,
       representation=representation,
@@ -71,6 +66,10 @@ class MultiTaskWorldModelEnv(WorldModelEnv):
       terrain=terrain,
       critic_terrain=critic_terrain,
     )
+
+    # Delayed camera frames can predate the actor's proprioceptive window.
+    if self._feed is not None:
+      self.state_history_length = max(history_length, self._feed.max_lag + 1)
 
   def _on_reset(self, batch: TensorDict) -> None:
     if self._feed is not None:
@@ -102,7 +101,7 @@ class MultiTaskWorldModelEnv(WorldModelEnv):
       self.motion_times,
       self.aux_state,
       self._feed,
-      self.terrain_ids if self.terrain is not None else None,
+      self.terrain_ids if self._feed is not None else None,
     )
     self._task_goal_obs.update({name: goal.clone() for name, goal in goals.items()})
 

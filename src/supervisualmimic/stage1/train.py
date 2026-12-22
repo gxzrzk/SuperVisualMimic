@@ -1,4 +1,4 @@
-"""Stage 1 training. Each phase runs in its own process and W&B run."""
+"""Joint classroom training from scratch."""
 
 import argparse
 import json
@@ -12,22 +12,23 @@ import wandb
 from supervisualmimic import paths, recipes
 from supervisualmimic.runners.runner import (
   Ratio,
-  SuperVisualMimicRunner,
   write_run_file,
 )
 from supervisualmimic.scripts.common import create_env, setup_device
 from supervisualmimic.tasks import MAIN_TASK
 from supervisualmimic.tasks.terrain_env_cfgs import terrain_gencoord_env_cfg
 
+from .environment import configure
+from .runner import JointRunner
+
 
 def start_logging(directory, cfg, args):
   config = dict(
     runner_cfg=asdict(cfg),
-    phase=args.phase,
+    training="stage2-patrol" if args.stage2 else "joint-tracking",
     num_envs=args.num_envs,
-    motions="dodge_new/train/walk",
+    motions="dodge_new/train" if args.stage2 else "dodge_new/train/walk",
     seed=args.seed,
-    freeze_steps=args.freeze_steps if args.phase == "navigation" else 0,
   )
   mode = args.wandb
   if mode == "online":
@@ -52,25 +53,8 @@ def start_logging(directory, cfg, args):
   print("[INFO] W&B", info)
 
 
-class StageRunner(SuperVisualMimicRunner):
-  def before_step(self, step):
-    pass
-
-  def measures(self):
-    cmd = self.motion_cmd
-    manager = self.env.unwrapped.termination_manager
-    result = {
-      "Tracking/" + k: v.mean()
-      for k, v in cmd.metrics.items()
-      if k.startswith("error_")
-    }
-    ended = manager.get_term("motion_end") & ~manager.terminated
-    result.update(
-      {"completed": ended.float().sum(), "failures": manager.terminated.float().sum()}
-    )
-    return result
-
-  def train_stage(self, folder, args):
+class Trainer(JointRunner):
+  def train_joint(self, folder):
     cfg = self.cfg
     self.log_dir = folder
     write_run_file(folder, self.recipe, self.task_id, cfg)
@@ -86,14 +70,14 @@ class StageRunner(SuperVisualMimicRunner):
     wm_time = policy_time = 0.0
     count = updates = 0
     for i in range(1, cfg.max_iterations + 1):
-      self.before_step(i)
       self.step()
       count += 1
       for key, value in self.measures().items():
         accum[key] = accum.get(key, 0.0) + value.detach()
-      for _ in range(schedule(i)):
-        if self.replay_buffer.num_transitions < cfg.wm.horizon:
-          continue
+      ready = self.replay_buffer.num_transitions >= max(
+        cfg.wm.horizon, cfg.policy.horizon + 1
+      )
+      for _ in range(schedule(i) if ready else 0):
         data = (
           self.replay_buffer.sample(cfg.wm.horizon, cfg.wm.batch_size)
           for _ in range(cfg.wm.num_batches)
@@ -107,17 +91,19 @@ class StageRunner(SuperVisualMimicRunner):
         updates += 1
       if i % cfg.log_interval == 0 or i == cfg.max_iterations:
         metrics = {k: v / count for k, v in accum.items()}
-        if "completed" in accum:
-          episodes = (accum["completed"] + accum["failures"]).clamp_min(1)
-          metrics["Tracking/motion_completion_rate"] = accum["completed"] / episodes
-          metrics["Tracking/early_termination_rate"] = accum["failures"] / episodes
-        if "collisions" in accum:
-          metrics["Safety/collision_rate"] = accum["collisions"] / accum[
-            "episodes"
-          ].clamp_min(1)
-          metrics["Navigation/goals_per_episode"] = accum["finished_goals"] / accum[
-            "episodes"
-          ].clamp_min(1)
+        for task in self._sim_slots:
+          group = task.title()
+          episodes = accum[f"{group}/episodes"].clamp_min(1)
+          for key in ("collision", "fall", "outside", "failure", "timeout"):
+            ratio = accum[f"{group}/{key}"] / episodes
+            metrics[f"{group}/{key}_rate"] = ratio
+          if f"{group}/patrol_collision" in accum:
+            metrics[f"{group}/patrol_collision_rate"] = (
+              accum[f"{group}/patrol_collision"] / episodes
+            )
+          metrics[f"{group}/goals_per_episode"] = accum[f"{group}/goals"] / episodes
+        if cfg.latent_bc_weight:
+          metrics["Train/bc_weight"] = cfg.latent_bc_weight
         if (
           losses
           and not torch.stack(
@@ -157,16 +143,30 @@ class StageRunner(SuperVisualMimicRunner):
     write_run_file(folder, self.recipe, self.task_id, cfg, finished=True)
 
 
-def main():
-  parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("phase", choices=("tracking", "navigation"))
-  parser.add_argument("--checkpoint", type=Path)
+def main(*, stage2=False, trainer=Trainer, configure_env=configure):
+  parser = argparse.ArgumentParser(
+    description="Stage 2 classroom patrol" if stage2 else __doc__
+  )
+  if stage2:
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+      "--joint",
+      dest="joint",
+      action="store_true",
+      default=True,
+      help="Train Motion and Vision equally (default)",
+    )
+    modes.add_argument(
+      "--motion-only", dest="joint", action="store_false", help="Train only Motion"
+    )
+    parser.add_argument("--checkpoint", type=Path, required=True)
+  else:
+    parser.add_argument("--terrain-probes", action="store_true")
   parser.add_argument("--num-envs", type=int, default=4096)
   parser.add_argument("--iterations", type=int)
   parser.add_argument("--batch-size", type=int)
-  parser.add_argument("--freeze-steps", type=int, default=5000)
   parser.add_argument("--snapshot-interval", type=int, default=1000)
-  parser.add_argument("--group", default="Stage1")
+  parser.add_argument("--group", default="Patrol" if stage2 else "Joint")
   parser.add_argument("--project", default="SuperVisualMimic-Classroom")
   parser.add_argument(
     "--wandb", choices=("online", "offline", "disabled"), default="online"
@@ -175,43 +175,58 @@ def main():
   parser.add_argument("--smoke", action="store_true")
   parser.add_argument("--output", type=Path)
   args = parser.parse_args()
-  nav = args.phase == "navigation"
-  if nav and args.checkpoint is None:
-    parser.error("navigation requires --checkpoint")
+  args.stage2 = stage2
+  if stage2:
+    args.terrain_probes = False
+    for name in ("actor.pt", "critic.pt", "world_model.pt"):
+      if not (args.checkpoint / name).is_file():
+        parser.error(f"Missing {args.checkpoint / name}")
   if args.smoke:
     args.num_envs = min(32, args.num_envs)
-    args.iterations = args.iterations or 24
-    args.freeze_steps = min(args.freeze_steps, 14)
     args.snapshot_interval = 100
-  if (
-    min(
-      args.num_envs,
-      args.iterations if args.iterations is not None else 1,
-      args.snapshot_interval,
-      args.batch_size if args.batch_size is not None else 1,
+  if args.iterations is None:
+    args.iterations = 24 if args.smoke else (20000 if stage2 else 40000)
+  if args.batch_size is None:
+    args.batch_size = 16 if args.smoke else 512
+  if stage2 and args.joint and (args.num_envs % 4 or args.batch_size % 4):
+    parser.error(
+      "Stage 2 joint environment and policy batch sizes must be multiples of 4"
     )
-    < 1
-    or args.freeze_steps < 0
+  if (
+    args.num_envs < 2
+    or args.num_envs % 2
+    or args.batch_size < 2
+    or args.batch_size % 2
+    or args.snapshot_interval <= 0
+    or args.iterations < (8 if args.smoke else 33)
   ):
-    parser.error("Invalid training parameters")
+    parser.error(
+      "Use positive even environment and policy batch sizes and enough steps for replay (33, smoke 8)."
+    )
   device = setup_device("cuda:0")
   torch.manual_seed(args.seed)
   folder = args.output or Path(
-    "logs/stage1", args.phase, time.strftime("%Y%m%d-%H%M%S")
+    "logs/stage2" if stage2 else "logs/stage1/joint", time.strftime("%Y%m%d-%H%M%S")
   )
   folder.mkdir(parents=True, exist_ok=False)
   print("[INFO] Run directory:", folder)
   clips = str(paths.data_dir() / "dodge_new/train/walk/*.npz")
   paths.require_clips(clips)
-  recipe = recipes.get("five-view" if nav else "tracker")
+  recipe = recipes.get("five-view")
   cfg = recipe.make_runner_cfg()
   cfg.wandb_project = args.project
-  cfg.run_name = "Stage1B-Classroom-Navigation" if nav else "Stage1A-Walk-Tracking"
-  cfg.max_iterations = args.iterations or (50000 if nav else 30000)
+  cfg.run_name = "Classroom-Joint-Tracking"
+  if stage2:
+    cfg.init_from = str(args.checkpoint.resolve())
+    cfg.run_name = "Classroom-Stage2-Patrol"
+    if not args.joint:
+      cfg.run_name += "-Motion"
+    cfg.policy.lr = 1e-4
+    cfg.wm.lr = 2e-4
+  cfg.max_iterations = args.iterations
   cfg.snapshot_interval = args.snapshot_interval
-  cfg.policy.batch_size = args.batch_size or (512 if nav else 4096)
+  cfg.policy.batch_size = args.batch_size
   if args.smoke:
-    cfg.policy.batch_size = 16
     cfg.policy.horizon = 4
     cfg.wm.batch_size = 32
     cfg.wm.num_batches = 1
@@ -222,31 +237,22 @@ def main():
   recipe.prepare_env(env_cfg)
   env_cfg.seed = args.seed
   env_cfg.commands["motion"].motion_file = clips
-  env_cfg.commands["motion"].sampling_mode = "external"
-  runner_cls = StageRunner
-  if nav:
-    from .environment import configure
-    from .navigation import NavigationRunner
-
-    configure(env_cfg, cfg, args)
-    runner_cls = NavigationRunner
-  # Retry only the paired stage from the same launcher, never arbitrary checkpoints.
-  paired = (
-    nav
-    and args.wandb == "online"
-    and args.checkpoint == folder.parent.parent / "tracking" / folder.name
-  )
-  if paired:
-    from .sync import sync
-
-    sync(args.checkpoint)
+  if stage2:
+    configure_env(env_cfg, cfg, joint=args.joint)
+  else:
+    configure_env(env_cfg, cfg, terrain_probes=args.terrain_probes)
   start_logging(folder, cfg, args)
   try:
     env = create_env(env_cfg, args.num_envs, device)
     try:
-      runner = runner_cls(env, cfg, MAIN_TASK, recipe.name, device)
-      runner.freeze_steps = args.freeze_steps
-      runner.train_stage(folder, args)
+      runner = trainer(
+        env,
+        cfg,
+        MAIN_TASK,
+        "classroom-stage2-patrol" if stage2 else "classroom-joint-tracking",
+        device,
+      )
+      runner.train_joint(folder)
     finally:
       env.close()
   except BaseException:
@@ -257,8 +263,6 @@ def main():
     from .sync import sync
 
     sync(folder)
-    if paired:
-      sync(args.checkpoint)
 
 
 if __name__ == "__main__":

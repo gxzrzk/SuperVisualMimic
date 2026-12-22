@@ -52,7 +52,7 @@ class ReplayBuffer:
     self.num_transitions = min(self.buffer_size, self.num_transitions + 1)
 
   def sample_causal(
-    self, sequence_length: int, batch_size: int
+    self, sequence_length: int, batch_size: int, *, env_idx=None, current_age=None
   ) -> tuple[TensorDict, torch.Tensor]:
     """Sample a window of ``L`` frames ENDING at a uniformly-drawn filled frame.
 
@@ -74,8 +74,10 @@ class ReplayBuffer:
     if n < 1:
       raise RuntimeError("sample_causal on empty buffer")
     base = self._step if n == T else 0
-    env_idx = torch.randint(E, (B,), device=dev)
-    current_age = torch.randint(n, (B,), device=dev)
+    if env_idx is None:
+      env_idx = torch.randint(E, (B,), device=dev)
+    if current_age is None:
+      current_age = torch.randint(n, (B,), device=dev)
     ages = current_age[:, None] + (
       torch.arange(L, device=dev) - (L - 1)
     )  # (B, L), newest last

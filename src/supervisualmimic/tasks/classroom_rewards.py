@@ -47,13 +47,15 @@ class Rewards(NamedTuple):
   collision: Tensor
   turning: Tensor
 
-  def total(self) -> Tensor:
+  def total(self, extra_failure: Tensor | None = None) -> Tensor:
+    """Charge once even when a collision and another failure coincide."""
+    failure = self.collision if extra_failure is None else self.collision | extra_failure
     return (
       1.5 * (self.track_goal_velocity + self.track_ang_vel_cmd)
       - self.wall_cbf
       - self.ball_cbf
       + 0.8 * self.root_distance
-      - 200.0 * self.collision
+      - 200.0 * failure
     )
 
 

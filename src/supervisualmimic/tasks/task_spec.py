@@ -276,8 +276,24 @@ def make_vision_task(
   """
   command_dim = direction.shape[1]
 
-  def sense(motion_times, aux_state, joint_pos, terrain_ids, episode_noise):
-    depth = camera(aux_state, joint_pos, terrain_ids, episode_noise)
+  def sense(
+    motion_times,
+    aux_state,
+    joint_pos,
+    terrain_ids,
+    episode_noise,
+    dynamic_boxes=None,
+    *,
+    noisy_rows=None,
+  ):
+    depth = camera(
+      aux_state,
+      joint_pos,
+      terrain_ids,
+      episode_noise,
+      dynamic_boxes,
+      noisy_rows=noisy_rows,
+    )
     return torch.cat(
       [depth, motion_times if motion_times.ndim == 2 else direction[motion_times]],
       dim=-1,
@@ -355,6 +371,10 @@ def resolve_task_specs(
   """The motion and velocity tasks, then the vision task when it is enabled;
   that one reads its camera and direction commands from ``env``."""
   specs = _reference_task_specs(tasks, representation, num_goals, device)
+  if not tasks.vision.enabled and env is not None and hasattr(env, "command_manager"):
+    command = env.command_manager.get_term("motion")
+    if getattr(command, "classroom", False):
+      return [make_motion_task(representation, command.motion_goal_dim)]
   if tasks.vision.enabled:
     command = env.command_manager.get_term("motion") if env is not None else None
     if not isinstance(command, TerrainMotionCommand):
@@ -362,9 +382,13 @@ def resolve_task_specs(
     vision = tasks.vision
     if getattr(command, "classroom", False):
       camera = DepthCamera.classroom(env, vision.camera)
-      return [
-        make_vision_task(camera, command.direction, vision.feature_dim, vision.lag)
-      ]
+      visual = make_vision_task(
+        camera,
+        command.direction,
+        vision.feature_dim,
+        vision.lag,
+      )
+      return [make_motion_task(representation, command.motion_goal_dim), visual]
     camera = DepthCamera(env, command.terrain_table, vision.camera)
     specs.append(
       make_vision_task(camera, command.direction, vision.feature_dim, vision.lag)

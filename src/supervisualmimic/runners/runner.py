@@ -102,6 +102,8 @@ class BaseRunnerCfg:
   history_length: int = 1
   termination_softness: float = 0.05
   dynamics_hidden_dims: tuple[int, ...] = (2048, 2048, 2048)
+  enable_terrain_probes: bool = True
+  """Build terrain features for dynamics and critic independently of the camera."""
   wm_terrain_features: bool = True
   """Whether the world model reads the terrain around the robot. False is the
   ablation: it predicts the robot's motion without knowing where the boxes are,
@@ -226,7 +228,7 @@ def build_world_model(cfg: BaseRunnerCfg, env, device: str) -> WorldModel:
 
   terrain = critic_terrain = probe = None
   motion_cmd = env.unwrapped.command_manager.get_term("motion")
-  if isinstance(motion_cmd, TerrainMotionCommand):
+  if cfg.enable_terrain_probes and isinstance(motion_cmd, TerrainMotionCommand):
     probe = TerrainProbe(env.unwrapped, motion_cmd.terrain_table)
     kinds: dict[str, TerrainFeatures] = {"probes": probe}
     if "height-map" in (cfg.wm_terrain_kind, cfg.critic_terrain_kind):
@@ -348,6 +350,8 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
   ``_init_policy()`` for their specific policy setup.
   """
 
+  replay_cls = ReplayBuffer
+  _has_terrain_ids: bool = False
   _terrain: TerrainFeatures | None = None
   _critic_terrain: TerrainFeatures | None = None
   """Terrain features of the world model; None on flat ground."""
@@ -409,8 +413,10 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
       self._delayed_action = term
     self.motion_cmd = self.env.unwrapped.command_manager.get_term("motion")
     self.motion = self.motion_cmd.motion
+    # Depth rendering needs scene IDs even without privileged features.
+    self._has_terrain_ids = hasattr(self.motion_cmd, "terrain_ids")
 
-    self.replay_buffer = ReplayBuffer(
+    self.replay_buffer = self.replay_cls(
       schema=self._buffer_schema(),
       buffer_size=self.cfg.buffer_size,
       num_envs=self.env.num_envs,
@@ -427,13 +433,16 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
     self._pending_norm_updates: list[tuple] = []
     self._sim_history: torch.Tensor | None = None
 
+  noise_mask: torch.Tensor | None = None
+
   def _seed_sim_history(self) -> None:
     """Seed the real-sim obs-history ring with the noised current sensor."""
     if self.cfg.history_length == 1:
       return
-    seed = self._representation.add_proprio_noise(
-      self.env.get_observations()["actor"].to(self.device)
-    )
+    obs = self.env.get_observations()["actor"].to(self.device)
+    seed = self._representation.add_proprio_noise(obs)
+    if getattr(self, "noise_mask", None) is not None:
+      seed = torch.where(self.noise_mask, seed, obs)
     self._sim_history = seed.unsqueeze(1).repeat(1, self.cfg.history_length, 1)
 
   def _collection_history(self, sensor: torch.Tensor) -> torch.Tensor:
@@ -451,6 +460,8 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
       return
     assert self._sim_history is not None
     next_sensor = self._representation.add_proprio_noise(next_actor)
+    if getattr(self, "noise_mask", None) is not None:
+      next_sensor = torch.where(self.noise_mask, next_sensor, next_actor)
     shifted = torch.cat([self._sim_history[:, 1:], next_sensor.unsqueeze(1)], dim=1)
     reset = dones.bool().view(-1, 1, 1)
     self._sim_history = torch.where(reset, next_sensor.unsqueeze(1), shifted)
@@ -530,7 +541,7 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
         self._representation.proprio_obs_dim(self._num_actions)
       )
     schema["sim_ctx"] = FieldSpec(self._sim_context.output_dim)
-    if self._terrain is not None:
+    if self._has_terrain_ids:
       schema["terrain_id"] = FieldSpec(dtype=torch.long)
     if self._delayed_action is not None:
       # The raw action whose target the motors follow until ``action`` takes
@@ -768,22 +779,25 @@ class SuperVisualMimicRunner(BaseRunner[SuperVisualMimicRunnerCfg]):
       sim_ctx,
       aux_state=aux_state,
       sim_actor_obs=sim_actor_obs if proprio else None,
-      noisy=proprio,
+      noisy=proprio and self.noise_mask is None,
     )
     if self._sim_feed is not None:
       self._sim_feed.advance(
         aux_state, self._representation.joint_pos(rep_state), self._sim_restarted
       )
-    goals = build_task_goals(
+    goals = self._collection_goals(motion_times, aux_state)
+    return build_actor_obs_td(goals, self._collection_history(sensor))
+
+  def _collection_goals(self, motion_times, aux_state):
+    return build_task_goals(
       self._active_task_specs,
       self._sim_slots,
       self.motion,
       motion_times,
       aux_state,
       self._sim_feed,
-      self.motion_cmd.terrain_ids if self._terrain is not None else None,
+      self.motion_cmd.terrain_ids if self._has_terrain_ids else None,
     )
-    return build_actor_obs_td(goals, self._collection_history(sensor))
 
   def _configure_reset_sampling(self) -> None:
     self._sampler: ReturnSampler | None = None
@@ -844,7 +858,7 @@ class SuperVisualMimicRunner(BaseRunner[SuperVisualMimicRunnerCfg]):
     extra_fields = {"sim_ctx": reading.sim_ctx}
     if self._stores_actor_obs:
       extra_fields["actor_obs"] = reading.sensor
-    if self._terrain is not None:
+    if self._has_terrain_ids:
       # Read before the step: a reset during it moves the env to a new terrain.
       extra_fields["terrain_id"] = self.motion_cmd.terrain_ids.clone()
 
@@ -878,7 +892,10 @@ class SuperVisualMimicRunner(BaseRunner[SuperVisualMimicRunnerCfg]):
   def step(self) -> int:
     with torch.inference_mode():
       reading = self._read_sim()
-      actions = self.policy_learner.explore(self.policy_learner.actor(reading.actor_td))
+      mean = self.policy_learner.actor(reading.actor_td)
+      actions = self.policy_learner.explore(mean)
+      if self.noise_mask is not None:
+        actions = torch.where(self.noise_mask, actions, mean)
       self._act_in_sim(reading, actions)
 
     self._flush_normalization()

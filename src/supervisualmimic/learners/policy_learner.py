@@ -123,7 +123,11 @@ class BpttPolicyLearner:
       step = {"critic": obs["critic"], "reward": reward, "done": term_prob}
       rollout.append(TensorDict(step, batch_size=reward.shape).detach())
       ret = ret + cfg.gamma**t * survival * reward
-      aux_loss = aux_loss + getattr(self.actor, "auxiliary_loss", lambda: 0.0)()
+      aux = getattr(self.actor, "auxiliary_loss", lambda: 0.0)()
+      if t and cfg.survival_masking and getattr(self.wm_env, "mask_finished", False):
+        # BC must not backpropagate through differentiable survival.
+        aux = aux * survival.detach()
+      aux_loss = aux_loss + aux
       if cfg.survival_masking:
         survival = survival * (1 - term_prob)
       obs = next_obs
@@ -201,11 +205,20 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
     ).clamp(max=self._v_max)
     obs, returns = steps["critic"].flatten(0, 1), returns.flatten(0, 1)
     perm = torch.randperm(len(returns) // 4 * 4, device=returns.device)
+    mask = None
+    if getattr(self.wm_env, "mask_finished", False):
+      alive = (1 - steps["done"]).cumprod(0)
+      mask = torch.cat((torch.ones_like(alive[:1]), alive[:-1])).reshape(-1, 1)
     self.critic.requires_grad_(True)
     losses = []
     for _ in range(5):
       for idx in perm.view(4, -1):
-        loss = (returns[idx] - self.critic(obs[idx])).pow(2).mean()
+        squared = (returns[idx] - self.critic(obs[idx])).pow(2)
+        loss = (
+          squared.mean()
+          if mask is None
+          else (squared * mask[idx]).sum() / mask[idx].sum().clamp_min(1)
+        )
         _optimize_step(
           self.critic_optimizers, loss, self.critic.parameters(), max_norm=1.0
         )

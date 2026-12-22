@@ -1,1 +1,1 @@
-"""Walking pretraining and vision-only classroom navigation."""
+"""Joint motion and vision tracking in the classroom."""

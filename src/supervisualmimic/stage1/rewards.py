@@ -51,6 +51,8 @@ class NavigationReward:
     scale,
     history,
     turning,
+    *,
+    extra_failure,
     contact=None,
   ):
     yaw = heading_of(previous[:, 3:7])
@@ -76,7 +78,7 @@ class NavigationReward:
     ).sum(-1)
     limit = (joints - joints.clamp(self.limits[:, 0], self.limits[:, 1])).abs().sum(-1)
     score = (
-      terms.total()
+      terms.total(extra_failure)
       - 0.01 * (action - prior).square().sum(-1)
       - 0.05 * omega[:, 0, :2].square().sum(-1)
       - clearance
