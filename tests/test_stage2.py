@@ -9,7 +9,7 @@ from supervisualmimic import paths
 from supervisualmimic.stage2.patrol import HULLS, STRIDE, Routes
 from supervisualmimic.stage2.play import PatrolPlayback
 from supervisualmimic.stage2.scene import add_scene
-from supervisualmimic.stage2.train import adapt_actor_weights, history_boxes
+from supervisualmimic.stage2.train import history_boxes, load_actor_weights
 from supervisualmimic.terrain.obstacles import parkour_g1_robot_cfg
 
 
@@ -228,19 +228,66 @@ def test_patrol_observation_yaw_relative_speed_and_unclipped_range():
   )
 
 
-def test_actor_migration_preserves_history_and_new_weights():
-  from types import SimpleNamespace
+def test_stage2_spatiotemporal_features_and_gradients():
+  from supervisualmimic.models import SpatioTemporalDepthEncoder
 
-  layer = torch.nn.Linear(1060, 4)
-  actor = SimpleNamespace(
-    encoders={"vision": SimpleNamespace(mlp=[layer])}, history_length=10, obs_dim=93
+  encoder = SpatioTemporalDepthEncoder((32, 48), 2, 93, 10, (64,), 32, 256, 5, 3)
+  images = torch.randn(2, 5, 3, 32, 48, requires_grad=True)
+  command = torch.randn(2, 2)
+  history = torch.randn(2, 10, 93, requires_grad=True)
+  goal = torch.cat((images.flatten(1), command), 1)
+  embedding = encoder.embed(goal)
+  swapped = encoder.embed(torch.cat((images[:, :, [0, 2, 1]].flatten(1), command), 1))
+  views = embedding[:, :-2].reshape(2, 5, 96)
+  reversed_views = swapped[:, :-2].reshape(2, 5, 96)
+  torch.testing.assert_close(views[:, :, :48], reversed_views[:, :, :48])
+  assert not torch.allclose(views[:, :, 48:], reversed_views[:, :, 48:])
+  torch.testing.assert_close(embedding[:, -2:], command)
+  latent = encoder.head(embedding, history)
+  assert latent.shape == (2, 32)
+  latent.square().mean().backward()
+  assert (images.grad.abs().sum((-2, -1)) > 0).all()
+  for branch in (
+    encoder.stem,
+    encoder.spatial,
+    encoder.temporal,
+    encoder.ego,
+    encoder.fusion,
+  ):
+    for weight in branch.parameters():
+      assert torch.isfinite(weight.grad).all() and weight.grad.abs().sum() > 0
+
+
+def test_stage2_checkpoint_source(tmp_path):
+  from supervisualmimic.stage2.train import is_stage1_checkpoint
+
+  snapshot = tmp_path / "snapshots" / "32000"
+  snapshot.mkdir(parents=True)
+  assert not is_stage1_checkpoint(snapshot)
+  metadata = tmp_path / "run.json"
+  metadata.write_text('{"recipe": "classroom-joint-tracking"}')
+  assert is_stage1_checkpoint(snapshot)
+  assert is_stage1_checkpoint(tmp_path)
+  metadata.write_text('{"recipe": "classroom-stage2-patrol"}')
+  assert not is_stage1_checkpoint(snapshot)
+
+
+def test_stage1_transfer_keeps_fresh_vision():
+  actor = torch.nn.Module()
+  actor.encoders = torch.nn.ModuleDict(
+    {
+      "motion": torch.nn.Linear(2, 3),
+      "vision": torch.nn.Linear(5, 3),
+    }
   )
-  key = "encoders.vision.mlp.0.weight"
-  old = torch.randn(4, 1068)
-  new = adapt_actor_weights({key: old}, actor)[key]
-  torch.testing.assert_close(new, torch.cat((old[:, :130], old[:, 138:]), 1))
-  trained = torch.randn_like(new)
-  assert adapt_actor_weights({key: trained}, actor)[key] is trained
+  original = actor.encoders["vision"].weight.detach().clone()
+  state = {k: torch.ones_like(v) for k, v in actor.state_dict().items()}
+  state["encoders.vision.weight"] = torch.randn(3, 6)
+  load_actor_weights(actor, state, fresh_vision=True)
+  torch.testing.assert_close(actor.encoders["vision"].weight, original)
+  assert (actor.encoders["motion"].weight == 1).all()
+  with pytest.raises(RuntimeError, match="size mismatch"):
+    load_actor_weights(actor, state)
 
 
 @pytest.mark.parametrize("joint", [False, True])
@@ -259,25 +306,26 @@ def test_patrol_task_allocation(joint):
     configure(env, cfg, joint=False)
   assert cfg.tasks.vision.enabled == joint
   assert cfg.slot_mix == ({"motion": 0.5, "vision": 0.5} if joint else {"motion": 1.0})
-  assert cfg.latent_bc_weight == (0.2 if joint else 0.0)
+  assert cfg.latent_bc_weight == (0.5 if joint else 0.0)
   if joint:
     assert cfg.tasks.vision.camera.frame_offsets == (0, 5, 10)
     assert cfg.history_length == 10
+    assert cfg.tasks.vision.spatiotemporal and cfg.tasks.vision.feature_dim == 256
   assert "patrol_collision" in env.terminations
 
 
 def test_motion_snapshot_without_vision(tmp_path):
-  from types import SimpleNamespace
-
   from supervisualmimic.stage1.playback import checkpoints
 
-  actor = SimpleNamespace(encoders={"motion": None})
+  actor = torch.nn.Module()
+  actor.encoders = torch.nn.ModuleDict({"motion": torch.nn.Linear(1, 1, bias=False)})
   state = {
-    "encoders.motion.0.weight": torch.ones(1),
+    "encoders.motion.weight": torch.ones(1, 1),
     "encoders.vision.mlp.0.weight": torch.ones(1),
   }
-  motion = adapt_actor_weights(state, actor)
-  assert set(motion) == {"encoders.motion.0.weight"}
+  load_actor_weights(actor, state)
+  motion = actor.state_dict()
+  assert set(motion) == {"encoders.motion.weight"}
   folder = tmp_path / "run/snapshots/1000"
   folder.mkdir(parents=True)
   torch.save(motion, folder / "actor.pt")
@@ -458,7 +506,9 @@ def test_patrol_clean_physics_and_history(monkeypatch):
 
     monkeypatch.setattr(runner, "_act_in_sim", check_actions)
     assert torch.equal(runner.noise_mask[:, 0], mask)
-    assert runner.policy_learner.actor.encoders["vision"].mlp[0].in_features == 1060
+    vision = runner.policy_learner.actor.encoders["vision"]
+    assert vision.mlp[0].in_features == 1188
+    assert vision.fusion[0].out_features == 256
     with torch.inference_mode():
       for _ in range(6):
         obs = wrapper.get_observations()["actor"]

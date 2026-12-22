@@ -200,6 +200,83 @@ class DepthEncoder(HistoryGoalEncoder):
     return self.mlp(torch.cat([embedding, history.flatten(start_dim=1)], dim=-1))
 
 
+class SpatioTemporalDepthEncoder(HistoryGoalEncoder):
+  """Shared per-frame CNN with separate spatial and temporal paths per view."""
+
+  def __init__(
+    self,
+    image_shape: tuple[int, int],
+    command_dim: int,
+    obs_dim: int,
+    history_length: int,
+    hidden_dims: tuple[int, ...],
+    latent_dim: int,
+    feature_dim: int,
+    views: int,
+    frames: int,
+  ):
+    super().__init__()
+    if frames != 3:
+      raise ValueError("Spatio-temporal depth requires three newest-first frames")
+    self._views = views
+    self._image_shape = image_shape
+    self._pixels = views * frames * image_shape[0] * image_shape[1]
+    self.stem = nn.Sequential(
+      nn.Conv2d(1, 8, 5, stride=2, padding=2),
+      nn.ELU(),
+      nn.Conv2d(8, 16, 3, stride=2, padding=1),
+      nn.ELU(),
+      nn.Conv2d(16, 24, 3, stride=2, padding=1),
+      nn.ELU(),
+    )
+    self.spatial = nn.Sequential(
+      nn.Conv2d(24, 24, 3, padding=1), nn.ELU(), nn.Conv2d(24, 24, 3, padding=1)
+    )
+    # Convolve over both intervals and neighbouring pixels. Each interval
+    # carries the newer feature map and its signed change from the older one.
+    self.temporal = nn.Conv3d(48, 24, (2, 3, 3), padding=(0, 1, 1))
+    flat = 24 * ((image_shape[0] + 7) // 8) * ((image_shape[1] + 7) // 8)
+    self.spatial_project = nn.Linear(flat, 48)
+    self.temporal_project = nn.Linear(flat, 48)
+    # Each camera sees a different projection of the robot's own movement.
+    self.ego = nn.Sequential(
+      nn.Linear(history_length * obs_dim, 64), nn.ELU(), nn.Linear(64, views * 48)
+    )
+    self.fusion = nn.Sequential(nn.Linear(views * 96, feature_dim), nn.ELU())
+    self.mlp = build_mlp(
+      feature_dim + command_dim + history_length * obs_dim, hidden_dims, latent_dim
+    )
+
+  def embed(self, goal: torch.Tensor) -> torch.Tensor:
+    # Input layout is [batch, view, time, height, width].
+    images = goal[:, : self._pixels].reshape(-1, 1, *self._image_shape)
+    frames = self.stem(images).unflatten(0, (-1, 3))
+    latest = frames[:, 0]
+    spatial = torch.nn.functional.elu(latest + self.spatial(latest))
+    newer = frames[:, :2]
+    intervals = torch.cat((newer, newer - frames[:, 1:]), dim=2)
+    motion = torch.nn.functional.elu(self.temporal(intervals.transpose(1, 2)))
+    per_view = torch.cat(
+      (
+        self.spatial_project(spatial.flatten(1)),
+        self.temporal_project(motion.flatten(1)),
+      ),
+      dim=1,
+    )
+    return torch.cat((per_view.reshape(goal.shape[0], -1), goal[:, self._pixels :]), 1)
+
+  def head(self, embedding: torch.Tensor, history: torch.Tensor) -> torch.Tensor:
+    # The BC pass reuses the CNN outputs but supplies detached proprioception.
+    h = history.flatten(1)
+    views = embedding[:, : self._views * 96].reshape(-1, self._views, 96)
+    spatial, motion = views.chunk(2, dim=2)
+    motion = motion + self.ego(h).reshape(-1, self._views, 48)
+    combined = torch.nn.functional.elu(torch.cat((spatial, motion), dim=2))
+    visual = self.fusion(combined.flatten(1))
+    command = embedding[:, self._views * 96 :]
+    return self.mlp(torch.cat((visual, command, h), 1))
+
+
 class MultiEncoderAE(nn.Module):
   """Per-task goal encoders + shared decoder, tanh-bounded latent.
 

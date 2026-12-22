@@ -19,7 +19,7 @@ import torch.nn as nn
 from mjlab.utils.lab_api.math import quat_apply_inverse
 from tensordict import TensorDict
 
-from supervisualmimic.models import DepthEncoder
+from supervisualmimic.models import DepthEncoder, SpatioTemporalDepthEncoder
 from supervisualmimic.tasks.sensing import SensorFeed
 from supervisualmimic.terrain.command import TerrainMotionCommand
 from supervisualmimic.terrain.depth import DepthCamera, DepthCameraCfg
@@ -265,6 +265,8 @@ def make_vision_task(
   direction: torch.Tensor,
   feature_dim: int,
   lag: tuple[int, int] = (0, 0),
+  *,
+  spatiotemporal: bool = False,
 ) -> TaskSpec:
   """Vision task: the goal is what the robot sees and where it was told to go,
   ``[depth image, direction command]``. ``direction`` holds the one-hot command
@@ -300,7 +302,8 @@ def make_vision_task(
     )
 
   def build_encoder(obs_dim, history_length, hidden_dims, latent_dim):
-    return DepthEncoder(
+    encoder = SpatioTemporalDepthEncoder if spatiotemporal else DepthEncoder
+    return encoder(
       image_shape=(camera.cfg.height, camera.cfg.width),
       views=len(camera.cfg.views),
       frames=len(camera.cfg.frame_offsets),
@@ -349,6 +352,7 @@ class VisionTaskCfg:
   lag: tuple[int, int] = (0, 0)
   """Inclusive range of control steps by which the depth image is late, drawn
   for every image. PHP trains its student with 3 to 4."""
+  spatiotemporal: bool = False
   feature_dim: int = 128
   """Width of the features the encoder's CNN extracts from one depth image."""
 
@@ -387,11 +391,18 @@ def resolve_task_specs(
         command.direction,
         vision.feature_dim,
         vision.lag,
+        spatiotemporal=vision.spatiotemporal,
       )
       return [make_motion_task(representation, command.motion_goal_dim), visual]
     camera = DepthCamera(env, command.terrain_table, vision.camera)
     specs.append(
-      make_vision_task(camera, command.direction, vision.feature_dim, vision.lag)
+      make_vision_task(
+        camera,
+        command.direction,
+        vision.feature_dim,
+        vision.lag,
+        spatiotemporal=vision.spatiotemporal,
+      )
     )
   return specs
 

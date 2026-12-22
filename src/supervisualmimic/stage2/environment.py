@@ -97,8 +97,11 @@ def configure(env, cfg, *, terrain_probes=False, joint=True):
   if joint:
     vision = cfg.tasks.vision
     camera = replace(vision.camera, frame_offsets=(0, 5, 10))
-    cfg.tasks = replace(cfg.tasks, vision=replace(vision, camera=camera))
-    cfg.latent_bc_weight = 0.2
+    cfg.tasks = replace(
+      cfg.tasks,
+      vision=replace(vision, camera=camera, spatiotemporal=True, feature_dim=256),
+    )
+    cfg.latent_bc_weight = 0.5
   else:
     cfg.tasks = replace(cfg.tasks, vision=replace(cfg.tasks.vision, enabled=False))
     cfg.latent_bc_weight = 0.0

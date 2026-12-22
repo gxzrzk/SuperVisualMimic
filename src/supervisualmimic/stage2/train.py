@@ -1,13 +1,17 @@
-"""Fine-tune Motion or both tracking branches on the moving classroom."""
+"""Train Motion or both tracking branches on the moving classroom."""
+
+import json
+from pathlib import Path
 
 import torch
 
+from supervisualmimic.runners.runner import RUN_FILE
 from supervisualmimic.stage1.joint import JointReplay
 from supervisualmimic.stage1.runner import FieldSpec, JointWorld
 from supervisualmimic.stage1.train import Trainer, main
 
 from .environment import configure, noise_rows
-from .patrol import PATROL_DIM, STRIDE
+from .patrol import STRIDE
 from .teacher import State
 
 
@@ -99,19 +103,27 @@ class PatrolWorld(JointWorld):
     return torch.cat((self.boxes.expand(len(boxes), -1, -1), boxes), 1)
 
 
-def adapt_actor_weights(state, actor):
-  """Remove legacy privileged patrol columns while retaining proprioception."""
-  if "vision" not in actor.encoders:
-    return {k: v for k, v in state.items() if not k.startswith("encoders.vision.")}
-  key = "encoders.vision.mlp.0.weight"
-  if key not in state:
-    raise ValueError("Joint training requires a checkpoint with Vision weights")
-  weight = state[key]
-  width = actor.encoders["vision"].mlp[0].in_features
-  if weight.shape[1] == width + PATROL_DIM:
-    split = width - actor.history_length * actor.obs_dim
-    state[key] = torch.cat((weight[:, :split], weight[:, split + PATROL_DIM :]), 1)
-  return state
+def is_stage1_checkpoint(source: Path) -> bool:
+  """Recognize a Stage 1 run or a numbered snapshot by its training metadata."""
+  run = source.parent.parent if source.parent.name == "snapshots" else source
+  metadata = run / RUN_FILE
+  return (
+    metadata.is_file()
+    and json.loads(metadata.read_text()).get("recipe") == "classroom-joint-tracking"
+  )
+
+
+def load_actor_weights(actor, state, *, fresh_vision=False):
+  if fresh_vision or "vision" not in actor.encoders:
+    state = {k: v for k, v in state.items() if not k.startswith("encoders.vision.")}
+    if "vision" in actor.encoders:
+      state.update(
+        {
+          f"encoders.vision.{k}": v
+          for k, v in actor.encoders["vision"].state_dict().items()
+        }
+      )
+  actor.load_state_dict(state, strict=True)
 
 
 class PatrolTrainer(Trainer):
@@ -120,6 +132,10 @@ class PatrolTrainer(Trainer):
 
   split_noise = True
 
+  def __init__(self, *args, fresh_vision=False, **kwargs):
+    self.fresh_vision = fresh_vision
+    super().__init__(*args, **kwargs)
+
   def _init_policy(self):
     super()._init_policy()
     self.noise_mask = noise_rows(
@@ -127,18 +143,22 @@ class PatrolTrainer(Trainer):
     )[:, None]
 
   def _load_initial_weights(self, actor, critic):
-    from pathlib import Path
-
     source = Path(self.cfg.init_from)
-    for model, file in ((actor, "actor.pt"), (critic, "critic.pt")):
-      state = torch.load(source / file, map_location=self.device)
-      if model is actor:
-        state = adapt_actor_weights(state, actor)
-      model.load_state_dict(state, strict=True)
+    fresh_vision = self.fresh_vision or is_stage1_checkpoint(source)
+    if fresh_vision and "vision" in actor.encoders:
+      print(
+        "[INFO] Stage 1 initialization: skipping Vision weights, training the new encoder from scratch"
+      )
+    load_actor_weights(
+      actor,
+      torch.load(source / "actor.pt", map_location=self.device),
+      fresh_vision=fresh_vision,
+    )
+    critic.load_state_dict(torch.load(source / "critic.pt", map_location=self.device))
     self._wm.load_bundle(
       torch.load(source / "world_model.pt", map_location=self.device)
     )
-    print(f"[INFO] Loaded Stage 1 actor, critic and world model from {source}")
+    print(f"[INFO] Loaded policy and world model from {source}")
 
   def _buffer_schema(self):
     return super()._buffer_schema() | {

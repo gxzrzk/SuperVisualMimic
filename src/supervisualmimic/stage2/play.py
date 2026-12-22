@@ -11,11 +11,16 @@ from supervisualmimic import recipes
 from supervisualmimic.models import MultiEncoderAE
 from supervisualmimic.representations import PROPRIO_NOISE_HALF_WIDTHS
 from supervisualmimic.stage1.play_vision import serve
-from supervisualmimic.stage1.playback import Playback, checkpoints
+from supervisualmimic.stage1.playback import (
+  Playback,
+  checkpoints,
+)
+from supervisualmimic.stage1.playback import (
+  load_policy as load_vision,
+)
 from supervisualmimic.tasks.task_spec import TaskSpec
 
 from .environment import configure
-from .patrol import PATROL_DIM
 from .scene import HULLS, place
 from .teacher import DodgeTeacher
 
@@ -89,16 +94,6 @@ class PatrolPlayback(Playback):
       )
     return vision
 
-  def _legacy_goal(self, vision):
-    p = self.teacher.patrol
-    extra = p.routes.observation(
-      p.route,
-      p.phase,
-      torch.tensor(self.data.qpos[None, :7], dtype=torch.float32),
-      torch.tensor(self.data.qvel[None, :2], dtype=torch.float32),
-    )
-    return torch.cat((vision, extra), -1)
-
   @torch.no_grad()
   def step(self, policy):
     if self.paused:
@@ -106,8 +101,6 @@ class PatrolPlayback(Playback):
     if self.mode != "Teacher":
 
       def execute(goal, history):
-        if getattr(policy, "legacy_patrol", False):
-          goal = self._legacy_goal(goal)
         mean = policy(goal, history)
         if not self.action_noise:
           return mean
@@ -126,28 +119,6 @@ class PatrolPlayback(Playback):
     if self.nav.state.timed_out[0]:
       self.stats["超时"] += 1
       self.reset()
-
-
-def load_vision(path):
-  """Keep old Stage 1, Stage 2 and hybrid snapshots usable in the same viewer."""
-  model = torch.jit.load(str(path), map_location="cpu").eval()
-  weights = model.state_dict()
-  width = weights["encoder.mlp.0.weight"].shape[1]
-  features = weights["encoder.fusion.0.weight"].shape[0]
-  extra = width - features - 2 - 10 * 93
-  if extra not in (0, PATROL_DIM):
-    raise ValueError(f"Unsupported Vision input width: {width}")
-
-  def policy(goal, history):
-    return model(goal, history)
-
-  policy.legacy_patrol = bool(extra)
-
-  with torch.inference_mode():
-    sample = policy(torch.zeros(1, 23042 + extra), torch.zeros(1, 10, 93))
-    if sample.shape != (1, 29) or not torch.isfinite(sample).all():
-      raise ValueError("Invalid Vision policy output")
-  return policy
 
 
 def load_motion(path):

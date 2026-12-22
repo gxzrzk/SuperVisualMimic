@@ -159,7 +159,13 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
     modes.add_argument(
       "--motion-only", dest="joint", action="store_false", help="Train only Motion"
     )
-    parser.add_argument("--checkpoint", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+      "--checkpoint",
+      type=Path,
+      help="Stage 1 (fresh Vision) or matching Stage 2 checkpoint",
+    )
+    source.add_argument("--from-stage1", type=Path, help="Initialize all except Vision")
   else:
     parser.add_argument("--terrain-probes", action="store_true")
   parser.add_argument("--num-envs", type=int, default=4096)
@@ -178,9 +184,11 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
   args.stage2 = stage2
   if stage2:
     args.terrain_probes = False
-    for name in ("actor.pt", "critic.pt", "world_model.pt"):
-      if not (args.checkpoint / name).is_file():
-        parser.error(f"Missing {args.checkpoint / name}")
+    source_dir = args.checkpoint or args.from_stage1
+    if source_dir is not None:
+      for name in ("actor.pt", "critic.pt", "world_model.pt"):
+        if not (source_dir / name).is_file():
+          parser.error(f"Missing {source_dir / name}")
   if args.smoke:
     args.num_envs = min(32, args.num_envs)
     args.snapshot_interval = 100
@@ -217,7 +225,7 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
   cfg.wandb_project = args.project
   cfg.run_name = "Classroom-Joint-Tracking"
   if stage2:
-    cfg.init_from = str(args.checkpoint.resolve())
+    cfg.init_from = str(source_dir.resolve()) if source_dir else None
     cfg.run_name = "Classroom-Stage2-Patrol"
     if not args.joint:
       cfg.run_name += "-Motion"
@@ -251,6 +259,7 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
         MAIN_TASK,
         "classroom-stage2-patrol" if stage2 else "classroom-joint-tracking",
         device,
+        **({"fresh_vision": True} if stage2 and args.from_stage1 else {}),
       )
       runner.train_joint(folder)
     finally:
