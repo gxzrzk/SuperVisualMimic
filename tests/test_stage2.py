@@ -163,7 +163,7 @@ def test_patrol_hulls_pass_through_one_another_but_stop_main_robot():
 
 
 @pytest.mark.skipif(
-  not (paths.data_dir() / "dodge_new/train/leap").is_dir(),
+  not (paths.data_dir() / "dodge_v2/train/leap").is_dir(),
   reason="requires local clips",
 )
 def test_vision_command_is_independent_of_patrol_and_depth_is_not():
@@ -172,7 +172,7 @@ def test_vision_command_is_independent_of_patrol_and_depth_is_not():
   assert p.images.maxlen == 15
   t = p.teacher
   assert len(t.db.names) == len(
-    list((paths.data_dir() / "dodge_new/train").rglob("*.npz"))
+    list((paths.data_dir() / "dodge_v2/train").rglob("*.npz"))
   )
   assert len(t.matcher.alternatives) == sum(
     name.startswith(("sidestep__", "jump__")) for name in t.db.names
@@ -257,7 +257,7 @@ def test_cbf_priority_and_infeasible_fallback():
 
 
 @pytest.mark.skipif(
-  not (paths.data_dir() / "dodge_new/train/leap").is_dir(),
+  not (paths.data_dir() / "dodge_v2/train/leap").is_dir(),
   reason="requires local clips",
 )
 def test_prepare_can_cancel_before_regular_match_but_flight_and_recovery_cannot():
@@ -297,7 +297,7 @@ def test_prepare_can_cancel_before_regular_match_but_flight_and_recovery_cannot(
 
 
 @pytest.mark.skipif(
-  not (paths.data_dir() / "dodge_new/train/leap").is_dir(),
+  not (paths.data_dir() / "dodge_v2/train/leap").is_dir(),
   reason="requires local clips",
 )
 def test_settled_wait_and_pivot_resume(monkeypatch):
@@ -321,8 +321,14 @@ def test_settled_wait_and_pivot_resume(monkeypatch):
   assert m.quiet[m.rest].all()
   ids = torch.tensor([row])
   stationary = []
-  for tick in range(1, 103):
+  # Wait through the second pass. It clears the new 1.35 m release
+  # radius at tick 130, then allow one transition and ten pivot frames.
+  for tick in range(1, 151):
     t.step(ids=ids)
+    if tick == 120:
+      assert m.waiting[row] and m.nudge_end[row] == 0
+    if tick == 130:
+      assert not m.waiting[row] and m.nudge_end[row] == -1
     if 42 <= tick < 72:
       assert m.waiting[row] and t.db.support[t.frame[row]].all()
       assert t.state[row] == State.NORMAL
@@ -827,7 +833,7 @@ def test_turn_sweep_and_second_patrol_are_checked():
 
 
 @pytest.mark.skipif(
-  not (paths.data_dir() / "dodge_new/train/leap").is_dir(),
+  not (paths.data_dir() / "dodge_v2/train/leap").is_dir(),
   reason="requires local clips",
 )
 def test_grazing_pass_turns_and_head_on_conflict_displaces(monkeypatch):
@@ -863,3 +869,95 @@ def test_grazing_pass_turns_and_head_on_conflict_displaces(monkeypatch):
   assert not m.unsafe.any()
   t.step()
   assert not m.takeoffs[0] and not m.cooldown[0]
+
+
+def test_comfort_step_hold_release_and_reset(monkeypatch):
+  from supervisualmimic.stage2.imagination import ImaginedTeacher, teacher_context
+  from supervisualmimic.stage2.teacher import (
+    MAX_NUDGE_DISTANCE,
+    MIN_NUDGE_DISTANCE,
+    DodgeTeacher,
+  )
+  from supervisualmimic.terrain.command import heading_of
+
+  t = DodgeTeacher(4, seed=42, patrol_count=1)
+  t.reset()
+  xy = t.pose[:, :2].clone()
+  yaw = heading_of(t.pose[:, 3:7])
+  forward = torch.stack((yaw.cos(), yaw.sin()), 1)
+  left = torch.stack((-yaw.sin(), yaw.cos()), 1)
+  # Safe crossing, comfortable crossing, receding patrol, unsafe crossing.
+  gap = torch.tensor([0.90, 1.23, 0.91, 0.5])
+  initial = torch.tensor([-1.35, -1.35, 0.1, -1.35])
+
+  def crossing(route, phase):
+    r = route.expand_as(phase)
+    pos = xy[r] + forward[r] * gap[r][..., None]
+    return pos + left[r] * (initial[r] + phase)[..., None], yaw[r] + torch.pi / 2
+
+  def setup(ids, robot):
+    t.patrol.age[ids] = 0
+    t.patrol.route[ids, 0] = ids
+    t.patrol.origin[ids] = 0
+
+  monkeypatch.setattr(t.nav, "reset", lambda ids: (xy[ids], yaw[ids]))
+  monkeypatch.setattr(t.patrol, "reset", setup)
+  monkeypatch.setattr(t.patrol.routes, "pose", crossing)
+  t.reset()
+  m = t.matcher
+  assert (m.nudge_end > 0).tolist() == [True, False, False, False]
+  imagined = ImaginedTeacher(t, 4)
+  imagined._restore(t.ids, teacher_context(t))
+  torch.testing.assert_close(imagined.teacher.matcher.nudge_end, m.nudge_end)
+  positions = []
+  for tick in range(1, 81):
+    t.step()
+    positions.append(t.pose[0, :2].clone())
+    if 20 <= tick <= 45:
+      assert m.waiting[0] and m.nudge_end[0] == 0
+    assert not m.unsafe[0]
+  delta = torch.stack(positions) - xy[0]
+  assert delta[:45].norm(dim=-1).max() <= MAX_NUDGE_DISTANCE
+  assert delta[44].norm() >= MIN_NUDGE_DISTANCE
+  assert delta[44] @ forward[0] < -0.04
+  assert (delta[30:45] - delta[30]).norm(dim=-1).max() < 0.01
+  assert m.nudge_end[0] == -1 and not m.waiting[0]
+  m.nudge_end[:2] = 0
+  t.reset(t.ids[1:2])
+  assert m.nudge_end[:2].tolist() == [0, -1]
+
+
+def test_safe_nudge_finishes_below_warning_radius_but_unsafe_one_yields():
+  from supervisualmimic.stage2.teacher import comfort_choice
+
+  # The first three rows have a passing patrol 75 cm away. The remaining
+  # two test the release threshold with no other patrol approaching.
+  gap = torch.tensor([0.75, 0.75, 0.75, 1.34, 1.36])
+  patrol = torch.zeros(5, 31, 1, 2)
+  patrol[:, :, 0, 0] = gap[:, None]
+  root = torch.zeros(5, 3, 31, 2)
+  safe = torch.ones(5, 3, dtype=torch.bool)
+  safe[1, 0] = False
+  safe[2, :2] = False
+  continuing = torch.zeros_like(safe)
+  continuing[:, 0] = True
+  quiet = torch.zeros_like(safe)
+  quiet[:, 1] = True
+  best, start, keep, hold = comfort_choice(
+    torch.tensor([1, 1, 2, 0, 0]),
+    root,
+    patrol,
+    patrol.norm(dim=-1),
+    safe,
+    quiet,
+    continuing,
+    slice(2, 3),
+    torch.full((5,), 10),
+    torch.tensor([20, 20, 20, 0, 0]),
+    torch.zeros(5, dtype=torch.bool),
+    root[:, :, 0, 0],
+  )
+  assert not start.any()
+  assert keep.tolist() == [True, False, False, False, False]
+  assert hold.tolist() == [False, True, False, True, False]
+  assert best.tolist() == [0, 1, 2, 1, 0]

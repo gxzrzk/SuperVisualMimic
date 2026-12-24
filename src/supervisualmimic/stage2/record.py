@@ -93,6 +93,8 @@ def overlay(rgb, t, r, step, trail, boxes, lines):
   ][tier]
   if turning:
     label = "导航转向" if tier == 0 else "转身避让"
+  if t.matcher.nudge_end[r] > 0:
+    label = "主动让步"
   if t.matcher.waiting[r]:
     label = "站稳等待"
   d.rounded_rectangle((22, 78, 301, 131), 12, navy)

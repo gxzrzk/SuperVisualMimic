@@ -28,7 +28,7 @@ def start_logging(directory, cfg, args):
     runner_cfg=asdict(cfg),
     training="stage2-patrol" if args.stage2 else "joint-tracking",
     num_envs=args.num_envs,
-    motions="dodge_new/train" if args.stage2 else "dodge_new/train/walk",
+    motions="dodge_v2/train" if args.stage2 else "dodge_new/train/walk",
     seed=args.seed,
   )
   mode = args.wandb

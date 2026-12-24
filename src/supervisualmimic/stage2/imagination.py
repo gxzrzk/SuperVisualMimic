@@ -28,7 +28,7 @@ class ReplanCfg:
 
 # One packed field per transition. Frame = start + cursor. The stored
 # reference window already contains the blended pose and the exact next pose.
-CONTEXT_SIZE = 13
+CONTEXT_SIZE = 14
 
 
 def teacher_context(teacher):
@@ -40,7 +40,7 @@ def teacher_context(teacher):
       s.final_goal,
       s.waypoint,
       s.segment_start,
-      torch.stack((s.route_valid, s.steps, s.last_plan_step), 1),
+      torch.stack((s.route_valid, s.steps, s.last_plan_step, m.nudge_end), 1),
     ),
     1,
   )
@@ -140,6 +140,7 @@ class ImaginedTeacher:
     t.cursor.zero_()
     t.start.fill_(t.db.idle)
     t.matcher.waiting.zero_()
+    t.matcher.nudge_end.fill_(-1)
     t.matcher.cooldown.zero_()
     t.nav.state.timed_out.zero_()
 
@@ -148,6 +149,7 @@ class ImaginedTeacher:
     c = context[rows]
     t.matcher.waiting[rows] = c[:, 1].bool()
     t.matcher.cooldown[rows] = c[:, 2].long()
+    t.matcher.nudge_end[rows] = c[:, 13].long()
     s.goal_node[rows] = c[:, 3].long()
     s.final_goal[rows] = c[:, 4:6]
     s.waypoint[rows] = c[:, 6:8]

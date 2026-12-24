@@ -266,6 +266,9 @@ class ClassroomTeacher:
   def _match_due(self, active, actual):
     return active & (self.cursor >= self.cfg.interval)
 
+  def _limit_correction(self, ids, start, correction):
+    return correction.clamp(-0.04, 0.04)
+
   def _commit_plan(self, ids, pose, dq, contact, current, start):
     db = self.db
     self.switches[ids] += (start != current).long()
@@ -290,7 +293,9 @@ class ClassroomTeacher:
     drift = (foot_delta * shared[..., None]).sum(2) / shared.sum(
       2, keepdim=True
     ).clamp_min(1)
-    correction = (-drift.clamp(-0.012, 0.012)).cumsum(1).clamp(-0.04, 0.04)
+    correction = self._limit_correction(
+      ids, start, (-drift.clamp(-0.012, 0.012)).cumsum(1)
+    )
     new[:, 1 : length + 1, :2] += correction
     fade = (
       1 - torch.arange(1, HORIZON - length + 1, device=ids.device) / 20

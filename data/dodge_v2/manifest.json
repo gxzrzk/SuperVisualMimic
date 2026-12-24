@@ -1,0 +1,880 @@
+{
+  "base": "data/dodge_new",
+  "fps": 50,
+  "summary": {
+    "scanned": 574,
+    "unique": 487,
+    "added": {
+      "arc_left": 3,
+      "arc_right": 3,
+      "diagonal_left": 3,
+      "diagonal_right": 3,
+      "idle": 1,
+      "pivot_left": 2,
+      "pivot_right": 1,
+      "start": 3,
+      "stop": 3
+    },
+    "clips": 74,
+    "frames": 14456
+  },
+  "source_range": "zero-based, end exclusive",
+  "clips": [
+    {
+      "file": "train/walk/turn__idle_turn_als_left_90.npz",
+      "sources": [
+        "data/dodge/walk/idle_turn_als_left_90.npz"
+      ],
+      "frames": 101,
+      "source_motion_sha256": "185820ec9289378e20803c646ac004001d3460bb3c40489a2e5a8fe7ae8f8bf4",
+      "max_position_error_m": 0.0050000776536762714,
+      "max_quat_error": 2.65106507413293e-07
+    },
+    {
+      "file": "train/walk/turn__idle_turn_als_right_90.npz",
+      "sources": [
+        "data/dodge/walk/idle_turn_als_right_90.npz"
+      ],
+      "frames": 101,
+      "source_motion_sha256": "52fdcc565b790dc69c6cddf5897fb06b6788e4d9c7c31bf1d6f231ce41b67104",
+      "max_position_error_m": 0.005000068340450525,
+      "max_quat_error": 2.6468964620107727e-07
+    },
+    {
+      "file": "train/walk/turn__idle_turn_left_from_stand.npz",
+      "sources": [
+        "data/dodge/walk/idle_turn_left_from_stand.npz"
+      ],
+      "frames": 298,
+      "source_motion_sha256": "fc22603dea81bbf4ce6abfd020e8986a31e7fc40c217990833d8dcadca0c7828",
+      "max_position_error_m": 0.0050000944174826145,
+      "max_quat_error": 3.9761258108228503e-07
+    },
+    {
+      "file": "train/walk/turn__idle_turn_right_from_stand.npz",
+      "sources": [
+        "data/dodge/walk/idle_turn_right_from_stand.npz",
+        "data/dodge/Leap/idle_turn_right_from_stand.npz"
+      ],
+      "frames": 298,
+      "source_motion_sha256": "60c54784d7c9d2f05a35edbbd0e5dd16545061d5969acb5c07d5d5f07dc5e85f",
+      "max_position_error_m": 0.0050000883638858795,
+      "max_quat_error": 3.9761258108228503e-07
+    },
+    {
+      "file": "train/walk/turn__turn_01_left_arc_06m.npz",
+      "sources": [
+        "data/dodge/walk/turn_01_left_arc_06m.npz"
+      ],
+      "frames": 386,
+      "source_motion_sha256": "0393fe8dee5616177936252a3952bc7608df41a6b229c14116b5e203ff4bafff",
+      "max_position_error_m": 0.005000137081147119,
+      "max_quat_error": 3.436281621614489e-07
+    },
+    {
+      "file": "train/walk/turn__turn_02_left_fast_arc.npz",
+      "sources": [
+        "data/dodge/walk/turn_02_left_fast_arc.npz"
+      ],
+      "frames": 621,
+      "source_motion_sha256": "5a9e843ff491e7f16fa88f54d638a5e4a6a6aeb4335faf14935722c605c04bb1",
+      "max_position_error_m": 0.005000125344959706,
+      "max_quat_error": 3.92719676414068e-07
+    },
+    {
+      "file": "train/walk/turn__turn_02_left_fast_arc_M.npz",
+      "sources": [
+        "data/dodge/walk/turn_02_left_fast_arc_M.npz"
+      ],
+      "frames": 621,
+      "source_motion_sha256": "9d50f0b991faf8df27e3ca85672d35f677acd9fdf8d9b1b42a1613a5c329793f",
+      "max_position_error_m": 0.005000132816127503,
+      "max_quat_error": 3.92719676414068e-07
+    },
+    {
+      "file": "train/walk/turn__turn_03_right_arc_06m.npz",
+      "sources": [
+        "data/dodge/walk/turn_03_right_arc_06m.npz"
+      ],
+      "frames": 386,
+      "source_motion_sha256": "8418953ec47ac746b77de25ae6a06690b50112257aa27d6ae2917ff6d6d1f405",
+      "max_position_error_m": 0.005000156947034661,
+      "max_quat_error": 3.436281621614489e-07
+    },
+    {
+      "file": "train/walk/turn__turn_04_right_fast_arc.npz",
+      "sources": [
+        "data/dodge/walk/turn_04_right_fast_arc.npz",
+        "data/dodge/Leap/turn_04_right_fast_arc.npz"
+      ],
+      "frames": 291,
+      "source_motion_sha256": "4f20b125062041ed4bee4c58034d2f241dcb8c345623e4de041c1af9d36cb430",
+      "max_position_error_m": 0.005000106520052653,
+      "max_quat_error": 3.556747675243776e-07
+    },
+    {
+      "file": "train/walk/turn__turn_04_right_fast_arc_M.npz",
+      "sources": [
+        "data/dodge/walk/turn_04_right_fast_arc_M.npz",
+        "data/dodge/Leap/turn_04_right_fast_arc_M.npz"
+      ],
+      "frames": 291,
+      "source_motion_sha256": "a142883c9fc7cfd0e6a958f63dd723df57ed780cb284173600d1b44b38254c58",
+      "max_position_error_m": 0.005000139385058,
+      "max_quat_error": 3.556747675243776e-07
+    },
+    {
+      "file": "train/walk/turn__turn_around_01_cw_180.npz",
+      "sources": [
+        "data/dodge/walk/turn_around_01_cw_180.npz"
+      ],
+      "frames": 371,
+      "source_motion_sha256": "4dfafd86c63c8178cc15e3cdb108861cb5731f932bc20e95db285de28437e9c4",
+      "max_position_error_m": 0.005000099074095488,
+      "max_quat_error": 3.504149788113864e-07
+    },
+    {
+      "file": "train/walk/turn__turn_around_02_ccw_180.npz",
+      "sources": [
+        "data/dodge/walk/turn_around_02_ccw_180.npz"
+      ],
+      "frames": 371,
+      "source_motion_sha256": "89bf200c017c9f9a68f7c4287e188d35753357290d87a27bf61f402fbea15000",
+      "max_position_error_m": 0.005000085104256868,
+      "max_quat_error": 3.504149788113864e-07
+    },
+    {
+      "file": "train/walk/walk__walk_02_slow_030.npz",
+      "sources": [
+        "data/dodge/walk/walk_02_slow_030.npz"
+      ],
+      "frames": 956,
+      "source_motion_sha256": "d2f89a64430f90da367715a74f268b46cfcf879342d211db88212967bddc45dc",
+      "max_position_error_m": 0.00500017398453124,
+      "max_quat_error": 3.882064068114507e-07
+    },
+    {
+      "file": "train/walk/walk__walk_04_normal_054.npz",
+      "sources": [
+        "data/dodge/walk/walk_04_normal_054.npz",
+        "data/dodge/Leap/walk_04_normal_054.npz"
+      ],
+      "frames": 533,
+      "source_motion_sha256": "26d5d7363d8ade8bc4582d1f1316f31061d54f7f8b19c3f4832211b69695c1c9",
+      "max_position_error_m": 0.005000147722278431,
+      "max_quat_error": 4.175051849018636e-07
+    },
+    {
+      "file": "train/walk/walk__walk_06_steady_063.npz",
+      "sources": [
+        "data/dodge/walk/walk_06_steady_063.npz"
+      ],
+      "frames": 455,
+      "source_motion_sha256": "bc59080a1f3a01dc84d9aacaf90c88e527e80a3779fb226b583cc2d771edd4ac",
+      "max_position_error_m": 0.005000180955138624,
+      "max_quat_error": 4.6645843401127374e-07
+    },
+    {
+      "file": "train/walk/walk__walk_07_brisk_074.npz",
+      "sources": [
+        "data/dodge/walk/walk_07_brisk_074.npz"
+      ],
+      "frames": 482,
+      "source_motion_sha256": "fd37093e70d38470d2e3f188a22904644ba79166d135cb23e12d201c86c591bc",
+      "max_position_error_m": 0.005000122192256736,
+      "max_quat_error": 3.374297668295286e-07
+    },
+    {
+      "file": "train/walk/walk__walk_08_powerwalk_093.npz",
+      "sources": [
+        "data/dodge/walk/walk_08_powerwalk_093.npz"
+      ],
+      "frames": 385,
+      "source_motion_sha256": "63ad31366fadb46c6d74f59811b80739d778418f699294b85230fcb6bdabd2c9",
+      "max_position_error_m": 0.005000155806418602,
+      "max_quat_error": 3.4342518871382734e-07
+    },
+    {
+      "file": "train/walk/walk__walk_10_powerwalk_110.npz",
+      "sources": [
+        "data/dodge/walk/walk_10_powerwalk_110.npz",
+        "data/dodge/Leap/walk_10_powerwalk_110.npz"
+      ],
+      "frames": 326,
+      "source_motion_sha256": "68d722a6eeff0737e595876f37fabd932578d690b9713acfb43afa556138d9c4",
+      "max_position_error_m": 0.005000245682008321,
+      "max_quat_error": 3.823031790271843e-07
+    },
+    {
+      "file": "train/walk/walk__walk_12_powerwalk_130.npz",
+      "sources": [
+        "data/dodge/walk/walk_12_powerwalk_130.npz"
+      ],
+      "frames": 276,
+      "source_motion_sha256": "8d969d0b7915368741d7c6202935f7b494e72c2a58db5152b150329e63ad1a74",
+      "max_position_error_m": 0.005000207068143839,
+      "max_quat_error": 3.767714961759524e-07
+    },
+    {
+      "file": "train/walk/walk__walk_13_powerwalk_140.npz",
+      "sources": [
+        "data/dodge/walk/walk_13_powerwalk_140.npz"
+      ],
+      "frames": 256,
+      "source_motion_sha256": "b3e612b48876e69cf07ebb53b14a2dea61cfc70a468e9dcacf30831826961373",
+      "max_position_error_m": 0.005000187974151883,
+      "max_quat_error": 3.641136699424224e-07
+    },
+    {
+      "file": "train/walk/walk__walk_backward_loop_001__A022.npz",
+      "sources": [
+        "data/dodge/walk/walk_backward_loop_001__A022.npz"
+      ],
+      "frames": 520,
+      "source_motion_sha256": "486d57b649d6e95e30feb5449fc37c57549325cd7c8912ecb62e1d8c298ddcda",
+      "max_position_error_m": 1.4357792679220438e-06,
+      "max_quat_error": 3.5388296737437486e-07
+    },
+    {
+      "file": "train/walk/walk__walk_to_stop_02_normal.npz",
+      "sources": [
+        "data/dodge/walk/walk_to_stop_02_normal.npz",
+        "data/dodge/Leap/walk_to_stop_02_normal.npz"
+      ],
+      "frames": 199,
+      "source_motion_sha256": "70b81a1204e4505f319c9f63290eb47a380fcd4398c8a67ca570b2a7226e3053",
+      "max_position_error_m": 0.0050001125782728195,
+      "max_quat_error": 3.0538294026882795e-07
+    },
+    {
+      "file": "train/leap/jump__jump_backward_002__A041.npz",
+      "sources": [
+        "data/dodge/Leap/jump_backward_002__A041.npz"
+      ],
+      "frames": 103,
+      "source_motion_sha256": "0713f972a034d564ddfb8c22914c81aa2eb87fb7ebf015d4301facab0914f6a9",
+      "max_position_error_m": 2.5331974029541016e-07,
+      "max_quat_error": 3.95653188434153e-07
+    },
+    {
+      "file": "train/leap/jump__jump_backward_002__A041_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_backward_002__A041_M.npz"
+      ],
+      "frames": 103,
+      "source_motion_sha256": "47429888b4be063770d0784dac0c32bd63a837ca62502704e36155dc82eceaad",
+      "max_position_error_m": 3.295145063475502e-07,
+      "max_quat_error": 3.7223088611426647e-07
+    },
+    {
+      "file": "train/leap/jump__jump_backward_002__A042.npz",
+      "sources": [
+        "data/dodge/Leap/jump_backward_002__A042.npz"
+      ],
+      "frames": 125,
+      "source_motion_sha256": "6eb56096f9680a057dd22c1b0e59661df599535ab7d32521645012295ba548c1",
+      "max_position_error_m": 2.2255296983075823e-07,
+      "max_quat_error": 4.3316012465766107e-07
+    },
+    {
+      "file": "train/leap/jump__jump_backward_002__A042_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_backward_002__A042_M.npz"
+      ],
+      "frames": 125,
+      "source_motion_sha256": "7bbebcca2ede9593e36bcd98b0ddbd078a010dd3b8128f9eaefe19d294ead558",
+      "max_position_error_m": 1.506786730942622e-07,
+      "max_quat_error": 3.009886881955026e-07
+    },
+    {
+      "file": "train/leap/jump__jump_forward_001__A041.npz",
+      "sources": [
+        "data/dodge/Leap/jump_forward_001__A041.npz"
+      ],
+      "frames": 119,
+      "source_motion_sha256": "8f42cead9c016b91701d1179dbce93681da831344803643ef4d5df3a57689932",
+      "max_position_error_m": 2.5981063345170696e-07,
+      "max_quat_error": 3.911377461918164e-07
+    },
+    {
+      "file": "train/leap/jump__jump_forward_001__A041_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_forward_001__A041_M.npz"
+      ],
+      "frames": 119,
+      "source_motion_sha256": "8d220198ef887391985e40f314d0bac994f0eab710bf43a8768bf0462061e523",
+      "max_position_error_m": 2.835139412127319e-07,
+      "max_quat_error": 3.9330299728135287e-07
+    },
+    {
+      "file": "train/leap/jump__jump_forward_001__A043.npz",
+      "sources": [
+        "data/dodge/Leap/jump_forward_001__A043.npz"
+      ],
+      "frames": 125,
+      "source_motion_sha256": "35e98e34009b6450c4a78412b9bd16ddcd3a320dcfba228984576ee331293aa2",
+      "max_position_error_m": 2.682209014892578e-07,
+      "max_quat_error": 3.8628223819614504e-07
+    },
+    {
+      "file": "train/leap/jump__jump_forward_001__A043_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_forward_001__A043_M.npz"
+      ],
+      "frames": 125,
+      "source_motion_sha256": "d271d4b0d8bcbde3588485ac7f00bb8d83b6460e360f7e41d3a16a1279bd6b96",
+      "max_position_error_m": 1.7881393432617188e-07,
+      "max_quat_error": 3.223614157832344e-07
+    },
+    {
+      "file": "train/leap/jump__jump_left_001__A041.npz",
+      "sources": [
+        "data/dodge/Leap/jump_left_001__A041.npz"
+      ],
+      "frames": 98,
+      "source_motion_sha256": "0da695925d41c49ce64352acbffe897e42c1ae9a57b16219a8d8bc1208134cb9",
+      "max_position_error_m": 2.4620757699267415e-07,
+      "max_quat_error": 3.640887769051915e-07
+    },
+    {
+      "file": "train/leap/jump__jump_left_001__A041_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_left_001__A041_M.npz"
+      ],
+      "frames": 98,
+      "source_motion_sha256": "e0617b030aa184fce39985e9b49029821badc7624e38de8c24fe74554f30b9a6",
+      "max_position_error_m": 2.702825838696299e-07,
+      "max_quat_error": 3.483945079096884e-07
+    },
+    {
+      "file": "train/leap/jump__jump_left_001__A042.npz",
+      "sources": [
+        "data/dodge/Leap/jump_left_001__A042.npz"
+      ],
+      "frames": 110,
+      "source_motion_sha256": "a54671edc3802f3f525c19d6fa966831802833fd8d314faf2b6592dfdf5ddf2e",
+      "max_position_error_m": 2.4755667027420714e-07,
+      "max_quat_error": 3.4142848903684353e-07
+    },
+    {
+      "file": "train/leap/jump__jump_left_001__A042_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_left_001__A042_M.npz"
+      ],
+      "frames": 110,
+      "source_motion_sha256": "849a412bc2fa273842be477396f924ee681ebd707352ffed101db329b9d25ee1",
+      "max_position_error_m": 2.7647578804135264e-07,
+      "max_quat_error": 4.522201777490409e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_045_002__A040.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_045_002__A040.npz"
+      ],
+      "frames": 72,
+      "source_motion_sha256": "5c7e743c00849adf66bb3dfad6b39a5235e87f5545081f4e6766a5855a199b6e",
+      "max_position_error_m": 2.788747508475353e-07,
+      "max_quat_error": 3.436971383052878e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_045_002__A040_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_045_002__A040_M.npz"
+      ],
+      "frames": 72,
+      "source_motion_sha256": "1f6ecf748dda7be3fe7bde16086ff0b918a832afefe30275f31a0ad40efe857f",
+      "max_position_error_m": 2.5331974029541016e-07,
+      "max_quat_error": 3.2478465072927065e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_045_004__A030.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_045_004__A030.npz"
+      ],
+      "frames": 71,
+      "source_motion_sha256": "9eb98f007d9e7e2bd0fd0993abb49fb69470a4d8375cfc128fbb9d5e177cbacd",
+      "max_position_error_m": 2.4755667027420714e-07,
+      "max_quat_error": 3.551356542175199e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_045_004__A030_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_045_004__A030_M.npz"
+      ],
+      "frames": 71,
+      "source_motion_sha256": "ab7b68af508beb6a4818c0e626edad787b3278b9d5201de3db3b4d92f877301f",
+      "max_position_error_m": 2.4439722778879513e-07,
+      "max_quat_error": 3.500980199078185e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_090_001__A021.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_090_001__A021.npz"
+      ],
+      "frames": 88,
+      "source_motion_sha256": "1eb8a1ee1f5ee6a14e356f1bc8f7e8d1ed0ef8ab59cc55a70f2f18c9a255eeab",
+      "max_position_error_m": 2.980465012569766e-07,
+      "max_quat_error": 3.6500242117654125e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_090_001__A021_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_090_001__A021_M.npz"
+      ],
+      "frames": 88,
+      "source_motion_sha256": "8ef9bd06ed9f809d343910a25e94f744353a76138fc223c976cde19d16aa3a50",
+      "max_position_error_m": 2.6863449420488905e-07,
+      "max_quat_error": 4.0862886407921906e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_090_001__A022.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_090_001__A022.npz"
+      ],
+      "frames": 116,
+      "source_motion_sha256": "09f80ce27f0ceecb9467f8c832857d2e46f0f3ef5fed198b336bade3a66f8eac",
+      "max_position_error_m": 3.2313539577444317e-07,
+      "max_quat_error": 3.9198835111164954e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_090_001__A022_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_090_001__A022_M.npz"
+      ],
+      "frames": 116,
+      "source_motion_sha256": "c1be3ca9c6b5814a21ee07cbcf4312becec2d3bfa2120d2534e22f0a55b3be36",
+      "max_position_error_m": 2.6915060402643576e-07,
+      "max_quat_error": 4.3901562207793177e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_135_003__A041.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_135_003__A041.npz"
+      ],
+      "frames": 101,
+      "source_motion_sha256": "c15cc84b925b754c4bb6830956ce3b368292199c1adcf6475c946d60e1fc0cdc",
+      "max_position_error_m": 2.466862270011916e-07,
+      "max_quat_error": 4.2858650317612046e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_135_003__A041_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_135_003__A041_M.npz"
+      ],
+      "frames": 103,
+      "source_motion_sha256": "5db132e776ac6ae26b5656ee0875cf0737cae50d1cd781b0065113a098e73318",
+      "max_position_error_m": 2.747638347955217e-07,
+      "max_quat_error": 3.7460938528965926e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_135_004__A033.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_135_004__A033.npz"
+      ],
+      "frames": 70,
+      "source_motion_sha256": "a15834d4b07b5ab5a3e6224c5e8f91b02665cc3924c24e4ad52547e8b481c2ad",
+      "max_position_error_m": 2.4575624024691933e-07,
+      "max_quat_error": 3.4498683021411125e-07
+    },
+    {
+      "file": "train/leap/jump__jump_sideway_135_004__A033_M.npz",
+      "sources": [
+        "data/dodge/Leap/jump_sideway_135_004__A033_M.npz"
+      ],
+      "frames": 70,
+      "source_motion_sha256": "f8c7c5a94f73e966821d4b4db3ee8e86825e923e3fd824624081b54bc8d1d954",
+      "max_position_error_m": 2.4801173026389733e-07,
+      "max_quat_error": 3.588674815091508e-07
+    },
+    {
+      "file": "train/leap/sidestep__turn_left_right_foot_then_crab_right.npz",
+      "sources": [
+        "data/dodge/Leap/turn_left_right_foot_then_crab_right.npz"
+      ],
+      "frames": 240,
+      "source_motion_sha256": "4083551f907504671ac4e160190c30309cbcc492906efd6c797c4a1281d4aab7",
+      "max_position_error_m": 0.00500007439404726,
+      "max_quat_error": 2.563692760304548e-07
+    },
+    {
+      "file": "train/leap/sidestep__turn_right_left_foot_then_crab_left.npz",
+      "sources": [
+        "data/dodge/Leap/turn_right_left_foot_then_crab_left.npz"
+      ],
+      "frames": 240,
+      "source_motion_sha256": "43ec04288c3b2e52a4f6d32449f055cc6988039f4d5f2ff47ec742132b40b26f",
+      "max_position_error_m": 0.005000072531402111,
+      "max_quat_error": 2.563692760304548e-07
+    },
+    {
+      "file": "train/leap/sidestep__walk_crab_left_accad.npz",
+      "sources": [
+        "data/dodge/Leap/walk_crab_left_accad.npz"
+      ],
+      "frames": 231,
+      "source_motion_sha256": "fd71d340bd47a08f9dee36007caea918b08a4955b37a1b41b55eb9d588955686",
+      "max_position_error_m": 0.005000073462724686,
+      "max_quat_error": 3.010063380770589e-07
+    },
+    {
+      "file": "train/leap/sidestep__walk_crab_left_small_028m.npz",
+      "sources": [
+        "data/dodge/Leap/walk_crab_left_small_028m.npz"
+      ],
+      "frames": 156,
+      "source_motion_sha256": "a3913549afbbd39ea6ab0129f5efd28af7c4d6b84c2bf9d955a6e00b536232f9",
+      "max_position_error_m": 0.00500003807246685,
+      "max_quat_error": 2.4287527367050643e-07
+    },
+    {
+      "file": "train/leap/sidestep__walk_crab_right_accad.npz",
+      "sources": [
+        "data/dodge/Leap/walk_crab_right_accad.npz"
+      ],
+      "frames": 179,
+      "source_motion_sha256": "8388d1ec2f040f7d65330aeefb6809ef6cc943d32cf5e1af24807a0e619e0253",
+      "max_position_error_m": 0.005000068806111813,
+      "max_quat_error": 2.466581179305649e-07
+    },
+    {
+      "file": "train/leap/sidestep__walk_crab_right_small_028m.npz",
+      "sources": [
+        "data/dodge/Leap/walk_crab_right_small_028m.npz"
+      ],
+      "frames": 156,
+      "source_motion_sha256": "92046631770276d5eb4a730b3270cc2b7fb88150c6f4a69249e2d1afde5eb893",
+      "max_position_error_m": 0.005000052507966757,
+      "max_quat_error": 2.4287527367050643e-07
+    },
+    {
+      "file": "train/walk/turn__arc_left_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0074_stand_2.0s_run_forward_2.4s_run_right_45_1.8s_run_left_45_1.5s_run_right_45_1.2s_run_forward_2.7s_forward_1.4s_left_45_2.1s_right_90_0.6s_left_90_2.3s_run_right_90_1.2s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        676,
+        776
+      ],
+      "core_frames": 100,
+      "category": "arc_left",
+      "double_support_frames": 6,
+      "low_ankle_speed_p90": 0.26551538705825806
+    },
+    {
+      "file": "train/walk/turn__arc_left_v2_02.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0134_stand_2.0s_left_45_2.0s_right_90_2.0s_right_45_1.4s_run_left_45_1.8s_right_45_0.6s_right_90_1.5s_run_right_90_2.0s_run_forward_2.0s_run_left_90_2.5s_run_right_45_2.9s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        124,
+        224
+      ],
+      "core_frames": 100,
+      "category": "arc_left",
+      "double_support_frames": 11,
+      "low_ankle_speed_p90": 0.2598937153816223
+    },
+    {
+      "file": "train/walk/turn__arc_left_v2_03.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0039_stand_2.0s_forward_2.4s_left_45_0.8s_forward_1.8s_right_45_1.3s_left_45_1.5s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        416,
+        516
+      ],
+      "core_frames": 100,
+      "category": "arc_left",
+      "double_support_frames": 11,
+      "low_ankle_speed_p90": 0.3001331388950348
+    },
+    {
+      "file": "train/walk/turn__arc_right_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0069_stand_2.0s_forward_1.1s_right_90_2.3s_run_forward_2.2s_forward_1.1s_run_forward_1.2s_right_45_2.0s_right_45_1.7s_left_45_0.9s_run_forward_1.8s_run_right_45_1.2s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        600,
+        700
+      ],
+      "core_frames": 100,
+      "category": "arc_right",
+      "double_support_frames": 7,
+      "low_ankle_speed_p90": 0.26572778820991516
+    },
+    {
+      "file": "train/walk/turn__arc_right_v2_02.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0482_stand_2.0s_right_90_1.6s_forward_1.9s_right_45_1.3s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        268,
+        368
+      ],
+      "core_frames": 100,
+      "category": "arc_right",
+      "double_support_frames": 6,
+      "low_ankle_speed_p90": 0.27352800965309143
+    },
+    {
+      "file": "train/walk/turn__arc_right_v2_03.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0325_stand_2.0s_forward_1.6s_right_90_2.2s_right_45_2.9s_left_90_1.8s_run_right_45_2.2s_run_right_90_1.2s_run_right_45_2.1s_run_left_45_1.2s_left_45_1.6s_right_90_2.6s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        120,
+        220
+      ],
+      "core_frames": 100,
+      "category": "arc_right",
+      "double_support_frames": 4,
+      "low_ankle_speed_p90": 0.3230060636997223
+    },
+    {
+      "file": "train/walk/walk__diagonal_left_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0026_stand_2.0s_left_45_1.7s_right_90_1.2s_run_right_45_1.2s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        128,
+        228
+      ],
+      "core_frames": 100,
+      "category": "diagonal_left",
+      "double_support_frames": 6,
+      "low_ankle_speed_p90": 0.36818668246269226
+    },
+    {
+      "file": "train/walk/walk__diagonal_left_v2_02.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0100_stand_2.0s_run_left_90_1.3s_run_left_45_1.2s_forward_2.6s_right_45_0.5s_run_left_45_2.0s_run_left_45_2.1s_run_right_90_2.1s_forward_2.4s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        744,
+        844
+      ],
+      "core_frames": 100,
+      "category": "diagonal_left",
+      "double_support_frames": 15,
+      "low_ankle_speed_p90": 0.2660593092441559
+    },
+    {
+      "file": "train/walk/walk__diagonal_left_v2_03.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0259_stand_2.0s_left_90_3.0s_right_90_2.6s_right_90_2.9s_run_forward_2.9s_run_forward_2.3s_forward_1.9s_left_90_1.6s_left_90_0.7s_run_right_90_3.0s_run_left_45_2.5s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        204,
+        304
+      ],
+      "core_frames": 100,
+      "category": "diagonal_left",
+      "double_support_frames": 0,
+      "low_ankle_speed_p90": 0.3621223270893097
+    },
+    {
+      "file": "train/walk/walk__diagonal_right_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0440_stand_2.0s_right_45_1.5s_forward_0.6s_left_45_2.2s_run_left_90_1.2s_right_90_2.9s_left_90_2.4s_run_left_45_1.2s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        152,
+        252
+      ],
+      "core_frames": 100,
+      "category": "diagonal_right",
+      "double_support_frames": 3,
+      "low_ankle_speed_p90": 0.28296995162963867
+    },
+    {
+      "file": "train/walk/walk__diagonal_right_v2_02.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0342_stand_2.0s_run_right_45_2.0s_right_90_1.8s_left_45_0.6s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        276,
+        376
+      ],
+      "core_frames": 100,
+      "category": "diagonal_right",
+      "double_support_frames": 33,
+      "low_ankle_speed_p90": 0.2567228674888611
+    },
+    {
+      "file": "train/walk/walk__diagonal_right_v2_03.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0465_stand_2.0s_right_90_1.8s_left_90_1.1s_run_right_45_1.2s_right_45_0.5s_stand_2.0s.npz"
+      ],
+      "frames": 100,
+      "source_range": [
+        148,
+        248
+      ],
+      "core_frames": 100,
+      "category": "diagonal_right",
+      "double_support_frames": 1,
+      "low_ankle_speed_p90": 0.3858366310596466
+    },
+    {
+      "file": "train/walk/walk__idle_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0000_stand_2.0s_left_45_1.4s_forward_2.3s_right_90_0.9s_right_45_0.6s_right_45_2.0s_left_90_0.6s_left_45_2.6s_run_right_45_1.2s_left_45_1.3s_run_right_90_1.6s_stand_2.0s.npz"
+      ],
+      "frames": 90,
+      "source_range": [
+        0,
+        90
+      ],
+      "core_frames": 90,
+      "category": "idle",
+      "double_support_frames": 90,
+      "low_ankle_speed_p90": 0.0
+    },
+    {
+      "file": "train/walk/turn__idle_left_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0152_stand_2.0s_left_90_0.6s_stand_2.0s.npz"
+      ],
+      "frames": 136,
+      "source_range": [
+        48,
+        184
+      ],
+      "core_frames": 76,
+      "category": "pivot_left",
+      "double_support_frames": 107,
+      "low_ankle_speed_p90": 0.2340964376926422
+    },
+    {
+      "file": "train/walk/turn__idle_left_v2_02.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0386_stand_2.0s_run_forward_2.7s_right_45_1.9s_left_90_0.7s_stand_2.0s.npz"
+      ],
+      "frames": 76,
+      "source_range": [
+        360,
+        436
+      ],
+      "core_frames": 76,
+      "category": "pivot_left",
+      "double_support_frames": 57,
+      "low_ankle_speed_p90": 0.22669300436973572
+    },
+    {
+      "file": "train/walk/turn__idle_right_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0284_stand_2.0s_run_forward_2.0s_run_forward_2.1s_left_90_0.5s_run_left_90_1.2s_left_45_2.3s_run_left_90_1.3s_run_left_90_2.0s_right_90_2.9s_stand_2.0s.npz"
+      ],
+      "frames": 76,
+      "source_range": [
+        816,
+        892
+      ],
+      "core_frames": 76,
+      "category": "pivot_right",
+      "double_support_frames": 63,
+      "low_ankle_speed_p90": 0.12571996450424194
+    },
+    {
+      "file": "train/walk/walk__start_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0113_stand_2.0s_forward_1.5s_stand_2.0s.npz"
+      ],
+      "frames": 110,
+      "source_range": [
+        91,
+        201
+      ],
+      "core_frames": 110,
+      "category": "start",
+      "double_support_frames": 30,
+      "low_ankle_speed_p90": 0.23442335426807404
+    },
+    {
+      "file": "train/walk/walk__start_v2_02.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0375_stand_2.0s_forward_1.7s_left_45_1.3s_forward_1.8s_run_right_90_1.9s_right_90_2.4s_right_45_0.9s_run_right_90_1.4s_run_left_45_2.2s_stand_2.0s.npz"
+      ],
+      "frames": 110,
+      "source_range": [
+        91,
+        201
+      ],
+      "core_frames": 110,
+      "category": "start",
+      "double_support_frames": 26,
+      "low_ankle_speed_p90": 0.2270694375038147
+    },
+    {
+      "file": "train/walk/walk__start_v2_03.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0421_stand_2.0s_forward_2.2s_stand_2.0s.npz"
+      ],
+      "frames": 110,
+      "source_range": [
+        90,
+        200
+      ],
+      "core_frames": 110,
+      "category": "start",
+      "double_support_frames": 26,
+      "low_ankle_speed_p90": 0.21281510591506958
+    },
+    {
+      "file": "train/walk/walk__stop_v2_01.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0448_stand_2.0s_forward_1.0s_stand_2.0s.npz"
+      ],
+      "frames": 139,
+      "source_range": [
+        109,
+        248
+      ],
+      "core_frames": 139,
+      "category": "stop",
+      "double_support_frames": 76,
+      "low_ankle_speed_p90": 0.16646723449230194
+    },
+    {
+      "file": "train/walk/walk__stop_v2_02.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0113_stand_2.0s_forward_1.5s_stand_2.0s.npz"
+      ],
+      "frames": 146,
+      "source_range": [
+        128,
+        274
+      ],
+      "core_frames": 146,
+      "category": "stop",
+      "double_support_frames": 82,
+      "low_ankle_speed_p90": 0.14474256336688995
+    },
+    {
+      "file": "train/walk/walk__stop_v2_03.npz",
+      "sources": [
+        "data/parkour16/train/locomotion__cfg0329_stand_2.0s_forward_1.3s_stand_2.0s.npz"
+      ],
+      "frames": 139,
+      "source_range": [
+        127,
+        266
+      ],
+      "core_frames": 139,
+      "category": "stop",
+      "double_support_frames": 72,
+      "low_ankle_speed_p90": 0.15357300639152527
+    }
+  ]
+}

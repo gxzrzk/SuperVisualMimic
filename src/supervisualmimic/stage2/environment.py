@@ -117,7 +117,7 @@ def configure(env, cfg, *, terrain_probes=False, joint=True):
     cfg.latent_bc_weight = 0.0
   base.configure(env, cfg, terrain_probes=terrain_probes)
   env.commands["motion"].motion_file = [
-    str(p) for p in sorted((paths.data_dir() / "dodge_new/train").rglob("*.npz"))
+    str(p) for p in sorted((paths.data_dir() / "dodge_v2/train").rglob("*.npz"))
   ]
   env.scene.spec_fn = add_scene
   env.scene.sensors += (

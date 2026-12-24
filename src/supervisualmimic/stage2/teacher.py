@@ -28,6 +28,14 @@ class State(IntEnum):
 
 
 SAFE_DISTANCE = 0.80
+COMFORT_DISTANCE = 1.20
+COMFORT_RELEASE = 1.35
+MIN_NUDGE_DISTANCE = 0.18
+MAX_NUDGE_DISTANCE = 0.36
+NUDGE_STEPS = 20
+# Raw clip travel excludes the entry, mid-step and stop blends. Allow up
+# to 4 cm of support correction per blend when shortlisting these clips.
+NUDGE_BLEND_ALLOWANCE = 3 * 0.04
 GAMMA = 0.32
 CHECK_STRIDE = 2  # 40 ms between successive barrier constraints
 
@@ -72,6 +80,104 @@ def select_candidate(score, tier, allowed, margin, residual, gap, overlap=None):
   ).argmin(1)
 
 
+def nudge_windows(db, kinds, turns):
+  """Reserve short steps in eight directions ending on two planted feet."""
+  idx = db.valid
+  end = idx + NUDGE_STEPS
+  offset = rotate(db.pose[end, :2] - db.pose[idx, :2], -db.yaw[idx])
+  angle = db.yaw[end] - db.yaw[idx]
+  length = offset.norm(dim=-1)
+  minimum = MIN_NUDGE_DISTANCE + 0.003
+  eligible = (
+    (kinds[db.clip[idx]] != 2)
+    & ~turns[db.clip[idx]]
+    # Leave room for the supporting foot to pull the root back during blending.
+    & (length >= minimum)
+    & (length <= MAX_NUDGE_DISTANCE - NUDGE_BLEND_ALLOWANCE)
+    & db.support[end].all(1)
+    & db.support[idx].any(1)
+    & (angle.cos() > 0.97)
+    & (end + HORIZON <= db.ends[idx])
+  )
+  directions = torch.arange(8, device=db.device) * (torch.pi / 4)
+  unit = torch.stack((directions.cos(), directions.sin()), 1)
+  lengths = offset.new_tensor([minimum, MAX_NUDGE_DISTANCE - NUDGE_BLEND_ALLOWANCE])
+  targets = (unit[:, None] * lengths[:, None]).flatten(0, 1)
+  cost = (offset[:, None] - targets).norm(dim=-1)
+  cost += 0.015 * db.velocity[end].norm(dim=-1, keepdim=True)
+  return cost.masked_fill(~eligible[:, None], torch.inf).argmin(0).unique()
+
+
+def comfort_choice(
+  best,
+  root,
+  patrol,
+  distances,
+  safe,
+  quiet,
+  continuing,
+  slots,
+  current,
+  end,
+  can_start,
+  score,
+):
+  """Take one short step, then wait until all patrols clear the release radius.
+
+  end is a database frame during the step, zero while holding, -1 when inactive.
+  Only override an already feasible selection with another safe candidate.
+  """
+  nearest = distances.amin((1, 2))
+  closing = (
+    (distances.amin(1) < distances[:, 0] - 0.03)
+    & (distances.amin(1) < COMFORT_DISTANCE)
+  ).any(1)
+  enter = (end < 0) & can_start & closing
+  # Release once the nearby patrols are clear and moving away. A second
+  # pass farther in the future must not keep a settled robot waiting forever.
+  clear = (distances[:, 0].amin(1) >= COMFORT_RELEASE) & (
+    distances[:, 1:6].amin((1, 2)) >= distances[:, 0].amin(1)
+  )
+  active = (end >= 0) & ~clear & (nearest < COMFORT_RELEASE)
+  # Stop at the selected double-support frame. Evaluate that position for
+  # the remainder of the horizon, including any second patrol.
+  n = NUDGE_STEPS // CHECK_STRIDE
+  motion = root[:, slots, : n + 1]
+  gap = (motion[..., None, :] - patrol[:, None, : n + 1]).norm(dim=-1).amin((2, 3))
+  later = (motion[:, :, -1:, None, :] - patrol[:, None, n:]).norm(dim=-1).amin((2, 3))
+  gain = torch.minimum(gap, later) - nearest[:, None]
+  shift = motion - motion[:, :, :1]
+  travel = shift.norm(dim=-1).amax(-1)
+  target = (COMFORT_DISTANCE - nearest).clamp(MIN_NUDGE_DISTANCE, MAX_NUDGE_DISTANCE)[
+    :, None
+  ]
+  # Leave room for stance correction and forward motion during the stop blend.
+  # Distance gain rewards motion away from the passing lane. Cap the benefit
+  # at the comfort radius and penalize excess or tangential displacement.
+  cost = 3 * (target - gain).relu() + (travel - target).abs() + 0.01 * score[:, slots]
+  valid = (
+    safe[:, slots]
+    & (gain > 0.01)
+    & (travel <= MAX_NUDGE_DISTANCE - NUDGE_BLEND_ALLOWANCE)
+  )
+  valid &= shift[:, :, -1].norm(dim=-1) >= MIN_NUDGE_DISTANCE
+  start = enter & valid.any(1)
+  pick = cost.masked_fill(~valid, torch.inf).argmin(1) + slots.start
+  # Complete a safe step even if the forecast crosses a distance threshold.
+  keep = (current < end) & (safe & continuing).any(1)
+  rest = safe & quiet
+  hold = (
+    active
+    & ~keep
+    & rest.any(1)
+    & ((nearest >= SAFE_DISTANCE) | quiet.gather(1, best[:, None]).squeeze(1))
+  )
+  best = torch.where(start, pick, best)
+  best = torch.where(keep, (safe & continuing).long().argmax(1), best)
+  best = torch.where(hold, score.masked_fill(~rest, torch.inf).argmin(1), best)
+  return best, start, keep, hold
+
+
 class DodgeMatcher(Matcher):
   def __init__(self, db, planner, cfg, patrol, *, body=None):
     super().__init__(db, planner, cfg)
@@ -102,10 +208,13 @@ class DodgeMatcher(Matcher):
     self.tiers[db.braking] = 1
     self.tiers[self.kinds[clip] == 2] = 3
     self.tiers[self.kinds[clip] == 1] = 2
-    self.walk = (self.tiers == 0).nonzero().flatten()
-    self.slow = (self.tiers == 1).nonzero().flatten()
+    # Keep normal navigation on its original candidate set. New clips enter
+    # through the short-step search and the post-step stance only.
+    legacy = torch.tensor(["_v2_" not in n for n in db.names], device=db.device)[clip]
+    self.walk = (legacy & (self.tiers == 0)).nonzero().flatten()
+    self.slow = (legacy & (self.tiers == 1)).nonzero().flatten()
     self.back = ((self.tiers == 2) & (self.kinds[clip] == 0)).nonzero().flatten()
-    self.stop = db.braking[self.tiers[db.braking] == 1]
+    self.stop = db.braking[legacy[db.braking] & (self.tiers[db.braking] == 1)]
     # Give the matcher real quiet, double-support windows. Near-zero
     # root displacement alone also includes large in-place pivot steps.
     idx = db.valid
@@ -115,6 +224,12 @@ class DodgeMatcher(Matcher):
     if not len(rest):
       raise ValueError("Stage 2 requires a double-support rest window")
     self.rest = rest[energy[rest].argmin()].view(1)
+    idle_clip = torch.tensor(
+      [n.startswith("walk__idle_v2_") for n in db.names], device=db.device
+    )
+    self.idle = (idle_clip[clip] & both & (energy < 0.12)).nonzero().flatten()[:1]
+    if not len(self.idle):
+      self.idle = self.rest
     self.quiet = both & (energy < 0.12)
     self.waiting = torch.zeros_like(patrol.age, dtype=torch.bool)
     self.pivot = torch.tensor(
@@ -123,12 +238,16 @@ class DodgeMatcher(Matcher):
     )
     angle = db.yaw[idx + HORIZON] - db.yaw[idx]
     self.turn = torch.atan2(angle.sin(), angle.cos())
-    self.pivots = (self.pivot[clip] & (self.turn.abs() > 0.45)).nonzero().flatten()
+    self.pivots = (
+      (legacy & self.pivot[clip] & (self.turn.abs() > 0.45)).nonzero().flatten()
+    )
     self.state = torch.zeros_like(db.clip)
     # Ground turns share AIRBORNE for reporting, not the jump flight lock.
     self.turn_clip = torch.tensor(
       [n.startswith(("turn__", "sidestep__turn")) for n in db.names], device=db.device
     )
+    self.steps = nudge_windows(db, self.kinds, self.turn_clip)
+    self.nudge_end = torch.full_like(patrol.age, -1)
     self.state[self.turn_clip[db.clip]] = State.AIRBORNE
     # Rest windows can come from the still tail of a turn-around clip.
     self.state[idx[self.quiet]] = State.NORMAL
@@ -137,7 +256,7 @@ class DodgeMatcher(Matcher):
     distance = (db.pose[idx + HORIZON, :2] - db.pose[idx, :2]).norm(dim=-1)
     turns = []
     for i, name in enumerate(db.names):
-      if not name.startswith("turn__"):
+      if "_v2_" in name or not name.startswith("turn__"):
         continue
       pool = (clip == i).nonzero().flatten()
       if not len(pool):
@@ -218,7 +337,7 @@ class DodgeMatcher(Matcher):
 
     walk = shortlist(self.walk, self.cfg.candidates)
     pivots = shortlist(self.pivots, 5)
-    rest = self.rest.expand(len(rows), 1)
+    rest = torch.where(self.nudge_end[rows, None] >= 0, self.idle, self.rest)
     slow = shortlist(self.slow, 5)
     stop = shortlist(self.stop, 3)
     back = shortlist(self.back, 4)
@@ -234,9 +353,15 @@ class DodgeMatcher(Matcher):
     keep = torch.searchsorted(db.valid, current).clamp_max(len(db.valid) - 1)
     turns = self.dodge_turns.expand(len(rows), -1)
     holds = self.holds.expand(len(rows), -1)
+    steps = self.steps.expand(len(rows), -1)
     cols = torch.cat(
-      (walk, slow, stop, back, extra, pivots, turns, holds, rest, keep[:, None]), 1
+      (walk, slow, stop, back, extra, pivots, steps, turns, holds, rest, keep[:, None]),
+      1,
     )
+    step = torch.zeros_like(cols, dtype=torch.bool)
+    offset = turns.size(1) + holds.size(1) + 2
+    slots = slice(cols.size(1) - offset - steps.size(1), cols.size(1) - offset)
+    step[:, slots] = True
     ids = db.valid[cols]
     score = cost.gather(1, cols)
     allowed = torch.ones_like(ids, dtype=torch.bool)
@@ -268,6 +393,14 @@ class DodgeMatcher(Matcher):
     score += focus * 0.45 * (db.support[ids] != support[:, None]).float().sum(-1)
     score += focus * 0.35 * (db.pose[ids, 7:19] - pose[:, None, 7:19]).square().sum(-1)
     score += focus * 0.004 * (db.dq[ids, :12] - dq[:, None, :12]).square().sum(-1)
+    # Compare the advancing legs halfway through the cross-fade. Two
+    # similar starting poses may lead into opposite swing phases.
+    mid = self.cfg.blend // 2
+    incoming = db.pose[ids + mid, 7:19]
+    outgoing = self.preview[rows, None, mid, 7:19]
+    phase = db.support[ids + mid] != db.support[current[:, None] + mid]
+    score += 0.6 * (incoming - outgoing).square().sum(-1)
+    score += 0.45 * phase.float().sum(-1)
     state = self.state[current]
     preparing = state == State.PREPARE
     in_turn = (state == State.AIRBORNE) & self.turn_clip[db.clip[current]]
@@ -354,7 +487,7 @@ class DodgeMatcher(Matcher):
     # While the patrol closes in, cancel only for a feasible replacement.
     # Once it leaves, discard the jump if grounded and allow the usual
     # least-violation fallback if no ground motion satisfies all constraints.
-    replacement = ~jump & allowed & (margin >= 0) & (residual >= 0)
+    replacement = ~jump & ~step & allowed & (margin >= 0) & (residual >= 0)
     allowed &= ~(preparing & approaching & ~replacement.any(1))[:, None] | continuing
     allowed &= ~(preparing & ~approaching & can_cancel)[:, None] | ~continuing
     score += (
@@ -389,10 +522,34 @@ class DodgeMatcher(Matcher):
     )
     rewind &= ~quiet & ~jump
     feasible = allowed & (margin >= 0) & (residual >= 0)
-    allowed &= ~rewind | ~(feasible & ~rewind & ~jump).any(1, keepdim=True)
-    best = select_candidate(score, tier, allowed, margin, residual, dynamic, overlap)
+    allowed &= ~rewind | ~(feasible & ~rewind & ~jump & ~step).any(1, keepdim=True)
+    best = select_candidate(
+      score, tier, allowed & ~step, margin, residual, dynamic, overlap
+    )
+    safe = allowed & feasible & (dynamic >= 0)
+    can_start = settled | self.waiting[rows] | quiet.gather(1, best[:, None]).squeeze(1)
+    can_start &= ~locked & ~preparing & safe[:, -2]
+    best, start, keep_step, after = comfort_choice(
+      best,
+      root,
+      future[:, : len(self.times)],
+      distances,
+      safe,
+      quiet & ~step,
+      continuing & ~step,
+      slots,
+      current,
+      self.nudge_end[rows],
+      can_start,
+      score,
+    )
     pair = (torch.arange(len(best), device=xy.device), best)
-    self.waiting[rows] = hold[pair]
+    self.nudge_end[rows] = torch.where(
+      start,
+      ids[pair] + NUDGE_STEPS,
+      torch.where(keep_step, self.nudge_end[rows], torch.where(after, 0, -1)),
+    )
+    self.waiting[rows] = (hold[pair] | after) & ~(start | keep_step)
     self.tier[rows] = tier[pair]
     self.residual[rows] = residual[pair]
     self.dynamic_margin[rows] = dynamic[pair]
@@ -428,20 +585,24 @@ class DodgeTeacher(ClassroomTeacher):
       )
       return
     db = MotionDatabase(
-      paths.data_dir() / "dodge_new/train", device, pad_jumps=True, smooth_legs=True
+      paths.data_dir() / "dodge_v2/train", device, pad_jumps=True, smooth_legs=True
     )
+    # Preserve the original reset pose across library expansions.
     walk = db.valid[
-      torch.tensor([p.parent.name == "walk" for p in db.files], device=device)[
-        db.clip[db.valid]
-      ]
+      torch.tensor(
+        [p.parent.name == "walk" and "_v2_" not in p.stem for p in db.files],
+        device=device,
+      )[db.clip[db.valid]]
     ]
     cost = (
       db.velocity.square().sum(-1) + 0.01 * db.dq.square().sum(-1) + ~db.support.all(-1)
     )
     db.idle = int(walk[cost[walk].argmin()])
     # Amortize the sparse body check across environments on the GPU.
-    if cfg is None and db.device.type == "cuda":
-      cfg = MatchCfg(chunk=512)
+    if cfg is None:
+      cfg = MatchCfg(
+        blend=10, switch_cost=0.9, chunk=512 if db.device.type == "cuda" else 128
+      )
     super().__init__(num_envs, db=db, seed=seed, cfg=cfg)
     self.patrol = Patrol(num_envs, device, seed, count=patrol_count, speed=patrol_speed)
     self.matcher = DodgeMatcher(db, self.nav.planner, self.cfg, self.patrol)
@@ -450,6 +611,7 @@ class DodgeTeacher(ClassroomTeacher):
     self.patrol.reset(ids, xy)
     m = self.matcher
     m.waiting[ids] = False
+    m.nudge_end[ids] = -1
     m.cooldown[ids] = 0
     m.cancelled[ids] = 0
     m.takeoffs[ids] = 0
@@ -485,8 +647,13 @@ class DodgeTeacher(ClassroomTeacher):
     risk, _ = barrier(root, other)
     ground = (state == State.NORMAL) | m.turn_clip[self.db.clip[self.frame]]
     early = ground & (risk < 0) & (self.cursor >= 5)
+    landed = (m.nudge_end > 0) & (self.frame >= m.nudge_end)
     return active & (
-      (self.cursor >= self.cfg.interval) | early | recovered | (state == State.PREPARE)
+      (self.cursor >= self.cfg.interval)
+      | early
+      | recovered
+      | landed
+      | (state == State.PREPARE)
     )
 
   def _match(self, ids, pose, dq, velocity, support):
@@ -495,6 +662,21 @@ class DodgeTeacher(ClassroomTeacher):
       ids[:, None], self.cursor[ids, None] + offsets
     ]
     super()._match(ids, pose, dq, velocity, support)
+
+  def _limit_correction(self, ids, start, correction):
+    # Spend at most half the remaining stride margin on each of the two
+    # blends. Bound the vector norm so the limit is independent of heading.
+    end = self.matcher.nudge_end[ids]
+    origin = (end - NUDGE_STEPS).clamp_min(0)
+    stride = (self.db.pose[end.clamp_min(0), :2] - self.db.pose[origin, :2]).norm(
+      dim=-1
+    )
+    budget = ((stride - MIN_NUDGE_DISTANCE).relu() / 2)[:, None, None]
+    correction = super()._limit_correction(ids, start, correction)
+    scale = (budget / correction.norm(dim=-1, keepdim=True).clamp_min(1e-6)).clamp_max(
+      1
+    )
+    return torch.where((end > start)[:, None, None], correction * scale, correction)
 
   def _commit_plan(self, ids, pose, dq, contact, current, start):
     m = self.matcher
