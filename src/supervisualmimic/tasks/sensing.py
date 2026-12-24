@@ -36,6 +36,15 @@ class SensorFeed:
   def max_lag(self) -> int:
     return self._lag[1] + self._offsets[-1]
 
+  def state_at_lag(self, lag: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Read a fixed timestamp without resampling the sensor delay."""
+    if self._aux is None or self._joints is None:
+      raise RuntimeError("the feed has taken in no state yet")
+    if not 0 <= lag <= self.max_lag:
+      raise ValueError("timestamp outside sensor history")
+    index = self.max_lag - lag
+    return self._aux[:, index], self._joints[:, index]
+
   def clear(self) -> None:
     """Forget every row: the next state taken in begins all episodes."""
     self._aux = self._joints = self._noise = None
@@ -82,18 +91,24 @@ class SensorFeed:
   def read(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """What the sensor sees now: the root pose (B, 7) and joint positions (B, J)
     with an extra time axis for multiple offsets, and the episode's noise (B, noise_dim)."""
+    lag, noise = self.sample_lags()
+    rows = torch.arange(len(lag), device=lag.device)
+    if lag.ndim == 2:
+      rows = rows[:, None]
+    index = self.max_lag - lag
+    return self._aux[rows, index], self._joints[rows, index], noise
+
+  def sample_lags(self) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sample the same timestamps for cached images and direct state reads."""
     if self._aux is None or self._joints is None or self._noise is None:
       raise RuntimeError("the feed has taken in no state yet")
     low, high = self._lag
-    rows = torch.arange(self._aux.shape[0], device=self._aux.device)
-    lag = torch.randint(low, high + 1, rows.shape, device=rows.device)
+    lag = torch.randint(low, high + 1, (len(self._aux),), device=self._aux.device)
     # One lag sample for the entire stack, keeping temporal spacing exact.
-    index = self.max_lag - lag
     if len(self._offsets) > 1:
-      index = torch.stack([index - offset for offset in self._offsets], dim=1)
-      rows = rows[:, None]
-    self.last_lags = self.max_lag - index
-    return self._aux[rows, index], self._joints[rows, index], self._noise
+      lag = torch.stack([lag + offset for offset in self._offsets], dim=1)
+    self.last_lags = lag
+    return lag, self._noise
 
   def _draw_noise(self, rows: int, device: torch.device) -> torch.Tensor:
     return torch.rand(rows, self._noise_dim, device=device) * 2.0 - 1.0

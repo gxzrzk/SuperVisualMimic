@@ -5,7 +5,7 @@ from enum import IntEnum
 import torch
 
 from supervisualmimic import paths
-from supervisualmimic.teacher.controller import ClassroomTeacher, Matcher
+from supervisualmimic.teacher.controller import ClassroomTeacher, MatchCfg, Matcher
 from supervisualmimic.teacher.database import (
   DT,
   HORIZON,
@@ -16,7 +16,8 @@ from supervisualmimic.teacher.database import (
 )
 from supervisualmimic.terrain.command import heading_of
 
-from .patrol import STRIDE, Patrol
+from .clearance import BUFFER, BodyClearance
+from .patrol import SPEED, Patrol
 
 
 class State(IntEnum):
@@ -32,7 +33,7 @@ CHECK_STRIDE = 2  # 40 ms between successive barrier constraints
 
 
 def barrier(root, other):
-  """Check both moving patrols separately, before taking the worst residual.
+  """Check moving patrols separately, before taking the worst residual.
 
   root (..., time, xy), other (..., time, patrol, xy). Inside the safety
   radius, require convergence back to safety instead of rejecting all exits.
@@ -43,7 +44,15 @@ def barrier(root, other):
   return residual.amin((-2, -1)), d2.amin((-2, -1)).sqrt() - SAFE_DISTANCE
 
 
-def select_candidate(score, tier, allowed, margin, residual, gap):
+def turn_priority(gap, overlap, urgent):
+  """Risk of continuing the nominal motion. Gap already excludes BUFFER."""
+  depth = (-gap - BUFFER).relu()
+  medium = (depth > 0.03) | (overlap > 0.15)
+  severe = (depth > 0.10) | (overlap > 0.40) | (urgent & medium)
+  return torch.where(severe, 3, torch.where(medium, 2, 1))
+
+
+def select_candidate(score, tier, allowed, margin, residual, gap, overlap=None):
   """Lexicographic safety, action class, continuity. Minimize violations if trapped."""
   safe = allowed & (margin >= 0) & (residual >= 0)
   level = tier.masked_fill(~safe, 4).amin(1, keepdim=True)
@@ -54,6 +63,8 @@ def select_candidate(score, tier, allowed, margin, residual, gap):
     + 180 * (-gap).clamp_min(0)
     + score * 0.01
   )
+  if overlap is not None:
+    fallback += 20 * overlap
   return torch.where(
     level < 4,
     score.masked_fill(~preferred, torch.inf),
@@ -62,9 +73,10 @@ def select_candidate(score, tier, allowed, margin, residual, gap):
 
 
 class DodgeMatcher(Matcher):
-  def __init__(self, db, planner, cfg, patrol):
+  def __init__(self, db, planner, cfg, patrol, *, body=None):
     super().__init__(db, planner, cfg)
     self.patrol = patrol
+    self.body = BodyClearance(db) if body is None else body
     self.kinds = torch.tensor(
       [
         2 if n.startswith("jump__") else 1 if n.startswith("sidestep__") else 0
@@ -113,6 +125,31 @@ class DodgeMatcher(Matcher):
     self.turn = torch.atan2(angle.sin(), angle.cos())
     self.pivots = (self.pivot[clip] & (self.turn.abs() > 0.45)).nonzero().flatten()
     self.state = torch.zeros_like(db.clip)
+    # Ground turns share AIRBORNE for reporting, not the jump flight lock.
+    self.turn_clip = torch.tensor(
+      [n.startswith(("turn__", "sidestep__turn")) for n in db.names], device=db.device
+    )
+    self.state[self.turn_clip[db.clip]] = State.AIRBORNE
+    # Rest windows can come from the still tail of a turn-around clip.
+    self.state[idx[self.quiet]] = State.NORMAL
+    # Reserve entries in both directions independently of requested heading.
+    # Sample short and large pivots and keep the moving arc clips available.
+    distance = (db.pose[idx + HORIZON, :2] - db.pose[idx, :2]).norm(dim=-1)
+    turns = []
+    for i, name in enumerate(db.names):
+      if not name.startswith("turn__"):
+        continue
+      pool = (clip == i).nonzero().flatten()
+      if not len(pool):
+        continue
+      angles = self.turn[pool].abs()
+      if name.startswith(("turn__idle", "turn__turn_around")):
+        for angle_target in (0.65, 1.57):
+          turns.append(pool[((angles - angle_target).abs() + distance[pool]).argmin()])
+      else:
+        turns.append(pool[angles.argmax()])
+    self.dodge_turns = torch.stack(turns)
+    self.holds = rest[energy[rest].argsort()[1:3]]
     self.cooldown = torch.zeros_like(patrol.age)
     self.cancelled = torch.zeros_like(patrol.age)
     self.takeoffs = torch.zeros_like(patrol.age)
@@ -122,7 +159,7 @@ class DodgeMatcher(Matcher):
     # Query distinct directions, not just adjacent frames of one clip.
     self.alternatives = []
     self.takeoff = torch.zeros_like(db.starts)
-    self.preview = db.pose.new_zeros(len(patrol.age), cfg.blend, 2)
+    self.preview = db.pose.new_zeros(len(patrol.age), cfg.blend, 36)
     for i, name in enumerate(db.names):
       if not int(self.kinds[i]):
         continue
@@ -162,9 +199,9 @@ class DodgeMatcher(Matcher):
     query = features(pose[:, 7:], dq, rotate(velocity, -yaw), feet, support, desired)
     cost = db.norm[None] - 2 * (query @ db.index.T)
     cost -= self.cfg.switch_cost * (db.valid[None] == current[:, None])
-    future = p.routes.pose(
-      p.route[rows, None], p.phase[rows, None] + STRIDE * self.forecast[None, :, None]
-    )[0]
+    future, patrol_yaw = p.routes.pose(
+      p.route[rows, None], p.phase[rows, None] + p.stride * self.forecast[None, :, None]
+    )
     # The extrapolated path is for encounter telemetry only.
     samples = torch.cat((torch.zeros_like(path[:, :1, :2]), path[:, :, :2]), 1)
     k = (self.forecast // 15).clamp_max(3)
@@ -195,7 +232,11 @@ class DodgeMatcher(Matcher):
     # has a candidate with less delay before the displacement starts.
     extra = torch.cat([extra, self.late.expand(len(rows), -1)], 1)
     keep = torch.searchsorted(db.valid, current).clamp_max(len(db.valid) - 1)
-    cols = torch.cat((walk, slow, stop, back, extra, pivots, rest, keep[:, None]), 1)
+    turns = self.dodge_turns.expand(len(rows), -1)
+    holds = self.holds.expand(len(rows), -1)
+    cols = torch.cat(
+      (walk, slow, stop, back, extra, pivots, turns, holds, rest, keep[:, None]), 1
+    )
     ids = db.valid[cols]
     score = cost.gather(1, cols)
     allowed = torch.ones_like(ids, dtype=torch.bool)
@@ -229,19 +270,16 @@ class DodgeMatcher(Matcher):
     score += focus * 0.004 * (db.dq[ids, :12] - dq[:, None, :12]).square().sum(-1)
     state = self.state[current]
     preparing = state == State.PREPARE
-    locked = (state == State.AIRBORNE) | (state == State.RECOVERY)
+    in_turn = (state == State.AIRBORNE) & self.turn_clip[db.clip[current]]
+    jump = self.kinds[db.clip[ids]] == 2
+    locked = ((state == State.AIRBORNE) & ~in_turn) | (state == State.RECOVERY)
     # If all patrols are leaving a stationary robot safely, do not initiate
     # a jump just because the robot is still inside the preferred buffer.
-    wait, _ = barrier(xy[:, None, :], future[:, : len(self.times)])
     distances = (future[:, : len(self.times)] - xy[:, None, None]).norm(dim=-1)
     approaching = (
       (distances.amin(1) < distances[:, 0] - 0.03) & (distances.amin(1) < 0.96)
     ).any(1)
     urgent = distances[:, :13].amin((1, 2)) < SAFE_DISTANCE
-    jump_ok = approaching & (wait < 0) & ((self.cooldown[rows] == 0) | urgent)
-    allowed &= (tier != 3) | (jump_ok[:, None] & ~preparing[:, None]) | continuing
-    # A finished jump cannot be selected as a new jump via its padded tail.
-    allowed &= ~((tier == 3) & continuing & (state[:, None] == State.NORMAL))
     can_cancel = support.any(1) & (self.vertical_speed[rows] < 0.45)
     locked |= preparing & ~can_cancel
     allowed &= ~locked[:, None] | continuing
@@ -258,17 +296,65 @@ class DodgeMatcher(Matcher):
     first = root[:, :, : len(early)]
     first.copy_(
       torch.lerp(
-        self.preview[rows, None, ::CHECK_STRIDE],
+        self.preview[rows, None, ::CHECK_STRIDE, :2],
         first,
         alpha.square() * (3 - 2 * alpha),
       )
     )
     root[:, :, 0] = xy[:, None]
-    residual, dynamic = barrier(root, future[:, None, : len(self.times)])
+    preview = self.preview[rows, ::CHECK_STRIDE].clone()
+    preview[:, 0] = pose
+    old = self.body.probes(preview.flatten(0, 1)).unflatten(0, preview.shape[:2])
+    residual, dynamic, overlap, first_hit = self.body.evaluate(
+      root,
+      idx,
+      theta,
+      old,
+      (alpha.square() * (3 - 2 * alpha)).flatten(),
+      future[:, : len(self.times)],
+      patrol_yaw[:, : len(self.times)],
+      GAMMA,
+    )
+    # The penultimate candidate is an actual quiet double-support window.
+    wait = residual[:, -2]
+    jump_ok = approaching & (wait < 0) & ((self.cooldown[rows] == 0) | urgent)
+    allowed &= ~jump | (jump_ok[:, None] & ~preparing[:, None]) | continuing
+    allowed &= ~(jump & continuing & (state[:, None] == State.NORMAL))
+
+    # Compare continuing along the desired path with stopping. If both are
+    # threatened, let the safer one determine how invasive the escape must be.
+    walk_gap = dynamic[:, 0]
+    threatened = (ttc <= 1.2) | approaching | (residual[:, 0] < 0)
+    danger = turn_priority(
+      torch.maximum(walk_gap, dynamic[:, -2]),
+      torch.minimum(overlap[:, 0], overlap[:, -2]),
+      (first_hit[:, 0].maximum(first_hit[:, -2]) * CHECK_STRIDE * DT <= 0.48),
+    )
+    angle = self.turn[cols].abs()
+    turn = self.turn_clip[db.clip[ids]] & ~self.quiet[cols]
+    dodge = turn & threatened[:, None] & ~(turning[:, None] & aligned)
+    # A sweeping turn needs the same space as a side step. Never let a
+    # reclassified tier-3 turn acquire jump entry or cancellation restrictions.
+    travel = (root[:, :, -1] - xy[:, None]).norm(dim=-1)
+    moving = (travel > 0.20) | (self.kinds[db.clip[ids]] == 1)
+    turn_tier = torch.maximum(danger[:, None], 1 + moving.long())
+    tier = torch.where(dodge, turn_tier, tier)
+    # The extra entries are for avoidance only. Ordinary navigation retains
+    # its own pivot pool and normal matching when there is no encounter.
+    allowed[:, -(turns.size(1) + holds.size(1) + 2) : -2] &= threatened[:, None]
+    # Prefer the smallest effective rotation. Maintain a safe ongoing turn
+    # while the patrol closes, but permit any safer replacement at recheck.
+    goal = xy + rotate(path[:, -1, :2], yaw)
+    progress = (root[:, :, -1] - goal[:, None]).norm(dim=-1)
+    score += dodge * (0.65 * angle + 0.5 * travel + 0.35 * progress)
+    score -= 5.0 * (dodge & continuing & in_turn[:, None] & (angle > 0.2))
+    score -= 3.0 * (dodge & ~moving & (danger[:, None] == 1) & (wait[:, None] < 0))
+    score += 2.0 * (dodge & (danger[:, None] == 3))
+
     # While the patrol closes in, cancel only for a feasible replacement.
     # Once it leaves, discard the jump if grounded and allow the usual
     # least-violation fallback if no ground motion satisfies all constraints.
-    replacement = (tier < 3) & allowed & (margin >= 0) & (residual >= 0)
+    replacement = ~jump & allowed & (margin >= 0) & (residual >= 0)
     allowed &= ~(preparing & approaching & ~replacement.any(1))[:, None] | continuing
     allowed &= ~(preparing & ~approaching & can_cancel)[:, None] | ~continuing
     score += (
@@ -278,9 +364,18 @@ class DodgeMatcher(Matcher):
     # When the patrol blocks travel, let a settled stance finish before
     # stepping again. A newly unsafe hold always loses to a safe exit.
     quiet = self.quiet[cols]
-    blocked = (ttc <= 1.2) & (wait >= 0)
+    # After a ground turn, preserve facing until all lanes have cleared.
+    # Hysteresis uses the existing waiting flag, no extra controller state.
+    nearby = distances[:, 0].amin(1) < 0.96
+    hold_side = (in_turn | self.waiting[rows]) & (nearby | approaching)
+    # TTC can remain zero after passing. Release a held pose once both
+    # patrols are clear and receding (or distant). The entire exit motion
+    # must still pass the same body and furniture tests.
+    opening = (distances[:, 1:].amin(1) > distances[:, 0]) | (distances.amin(1) > 1.2)
+    passed = self.waiting[rows] & opening.all(1) & (distances[:, 0].amin(1) > 0.72)
+    blocked = ((ttc <= 1.2) | hold_side) & (wait >= 0) & ~passed
     settled = (velocity.norm(dim=-1) < 0.35) & support.all(1)
-    resting = blocked & (settled | self.waiting[rows])
+    resting = blocked & (settled | self.waiting[rows] | (in_turn & nearby))
     hold = quiet & resting[:, None]
     tier.masked_fill_(hold, 0)
     score -= (8.0 + 4.0 * continuing) * hold
@@ -292,10 +387,10 @@ class DodgeMatcher(Matcher):
       & (ids > current[:, None] - 32)
       & (db.clip[ids] == db.clip[current, None])
     )
-    rewind &= ~quiet & (tier < 3)
+    rewind &= ~quiet & ~jump
     feasible = allowed & (margin >= 0) & (residual >= 0)
-    allowed &= ~rewind | ~(feasible & ~rewind & (tier < 3)).any(1, keepdim=True)
-    best = select_candidate(score, tier, allowed, margin, residual, dynamic)
+    allowed &= ~rewind | ~(feasible & ~rewind & ~jump).any(1, keepdim=True)
+    best = select_candidate(score, tier, allowed, margin, residual, dynamic, overlap)
     pair = (torch.arange(len(best), device=xy.device), best)
     self.waiting[rows] = hold[pair]
     self.tier[rows] = tier[pair]
@@ -306,7 +401,32 @@ class DodgeMatcher(Matcher):
 
 
 class DodgeTeacher(ClassroomTeacher):
-  def __init__(self, num_envs, *, device="cpu", seed=42, cfg=None):
+  def __init__(
+    self,
+    num_envs,
+    *,
+    device="cpu",
+    seed=42,
+    cfg=None,
+    source=None,
+    patrol_count=None,
+    patrol_speed=SPEED,
+  ):
+    if source is not None:
+      # Reuse only immutable motion data and FK tables. The matcher, plans,
+      # navigator and patrol clocks must be private to the imagined batch.
+      super().__init__(num_envs, db=source.db, seed=seed, cfg=source.cfg)
+      self.patrol = Patrol(
+        num_envs,
+        source.db.device,
+        seed,
+        count=source.patrol.route.shape[1],
+        speed=source.patrol.routes.speed,
+      )
+      self.matcher = DodgeMatcher(
+        self.db, self.nav.planner, self.cfg, self.patrol, body=source.matcher.body
+      )
+      return
     db = MotionDatabase(
       paths.data_dir() / "dodge_new/train", device, pad_jumps=True, smooth_legs=True
     )
@@ -319,8 +439,11 @@ class DodgeTeacher(ClassroomTeacher):
       db.velocity.square().sum(-1) + 0.01 * db.dq.square().sum(-1) + ~db.support.all(-1)
     )
     db.idle = int(walk[cost[walk].argmin()])
+    # Amortize the sparse body check across environments on the GPU.
+    if cfg is None and db.device.type == "cuda":
+      cfg = MatchCfg(chunk=512)
     super().__init__(num_envs, db=db, seed=seed, cfg=cfg)
-    self.patrol = Patrol(num_envs, device, seed)
+    self.patrol = Patrol(num_envs, device, seed, count=patrol_count, speed=patrol_speed)
     self.matcher = DodgeMatcher(db, self.nav.planner, self.cfg, self.patrol)
 
   def _reset_scene(self, ids, xy):
@@ -334,7 +457,10 @@ class DodgeTeacher(ClassroomTeacher):
 
   @property
   def state(self):
-    return self.matcher.state[self.frame]
+    # A quiet window may advance into a turn clip's padded tail.
+    return self.matcher.state[self.frame].masked_fill(
+      self.matcher.waiting, State.NORMAL
+    )
 
   def _match_due(self, active, actual):
     m = self.matcher
@@ -342,9 +468,9 @@ class DodgeTeacher(ClassroomTeacher):
     m.vertical_speed[active] = (actual[active, 2] - self.last_pose[active, 2]) / DT
     before = m.state[(self.frame - 1).clamp_min(0)]
     m.takeoffs += (
-      active & (state == State.AIRBORNE) & (before == State.PREPARE)
+      active & (self.kind == 2) & (state == State.AIRBORNE) & (before == State.PREPARE)
     ).long()
-    recovered = (state == State.NORMAL) & (before == State.RECOVERY)
+    recovered = (self.kind == 2) & (state == State.NORMAL) & (before == State.RECOVERY)
     m.cooldown[active] = (m.cooldown[active] - 1).clamp_min(0)
     m.cooldown[active & recovered] = 25
     # Evaluate the actual blended plan every tick. Match at 10 Hz on a
@@ -354,10 +480,11 @@ class DodgeTeacher(ClassroomTeacher):
     root[:, 0] = actual[:, :2]
     p = self.patrol
     other = p.routes.pose(
-      p.route[:, None], p.phase[:, None] + STRIDE * times[None, :, None]
+      p.route[:, None], p.phase[:, None] + p.stride * times[None, :, None]
     )[0]
     risk, _ = barrier(root, other)
-    early = (state == State.NORMAL) & (risk < 0) & (self.cursor >= 5)
+    ground = (state == State.NORMAL) | m.turn_clip[self.db.clip[self.frame]]
+    early = ground & (risk < 0) & (self.cursor >= 5)
     return active & (
       (self.cursor >= self.cfg.interval) | early | recovered | (state == State.PREPARE)
     )
@@ -365,7 +492,7 @@ class DodgeTeacher(ClassroomTeacher):
   def _match(self, ids, pose, dq, velocity, support):
     offsets = torch.arange(self.cfg.blend, device=ids.device)
     self.matcher.preview[ids] = self.plan[
-      ids[:, None], self.cursor[ids, None] + offsets, :2
+      ids[:, None], self.cursor[ids, None] + offsets
     ]
     super()._match(ids, pose, dq, velocity, support)
 

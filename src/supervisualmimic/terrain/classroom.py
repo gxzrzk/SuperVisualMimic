@@ -8,7 +8,7 @@ import numpy as np
 ROOM_SIZE = (10.0, 10.0)
 STATIONS = (-3.2, 0.0, 3.2)
 DESK_SIZE = (1.2, 0.8, 0.76)  # World axes, after the original quarter turn.
-CHAIR_SIZE = (0.5, 0.5, 0.9)
+CHAIR_SIZE = (0.5, 0.5, 0.82)
 CHAIR_OFFSET = 0.95
 
 

@@ -94,6 +94,7 @@ class TaskSpec:
   precompute_replay_goal: PrecomputeReplayGoal | None = None
   """Optional noise-free per-frame command table for ONNX-export sanity
   checks and viewer replay mode. Returns shape ``(num_frames, raw_goal_dim)``."""
+  camera: DepthCamera | None = field(default=None, repr=False, compare=False)
 
 
 def build_actor_obs_td(
@@ -320,6 +321,7 @@ def make_vision_task(
     goal_dim=camera.num_pixels + command_dim,
     extract_training_goal=None,
     sense_goal=sense,
+    camera=camera,
     sense_lag=lag,
     sense_offsets=camera.cfg.frame_offsets,
     sense_noise_dim=EPISODE_NOISE_DIM,

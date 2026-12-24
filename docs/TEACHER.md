@@ -4,11 +4,11 @@
 
 ## 录制和播放
 
-在仓库根目录执行以下命令，可在无桌面的 NVIDIA 环境中导出 25 秒回放。
+在仓库根目录执行以下命令，可在无桌面的 NVIDIA 环境中导出 15 秒回放。
 
 ```sh
 MUJOCO_GL=egl .venv/bin/python -m supervisualmimic.teacher \
-  --seed 42 --seconds 25 --output videos/teacher/reference.mp4
+  --seed 42 --seconds 15 --output videos/teacher/reference.mp4
 ```
 
 有图形桌面时可使用 MuJoCo 交互窗口。窗口支持旋转和缩放，视频文件额外带有状态面板。
@@ -26,7 +26,7 @@ from supervisualmimic.teacher import ClassroomTeacher
 
 teacher = ClassroomTeacher(2048, device="cuda:0", seed=42)
 pose = teacher.reset()
-for _ in range(1250):
+for _ in range(teacher.nav.max_steps):
     command = teacher.command.clone()
     goal = teacher.motion_goal()
     pose = teacher.step()

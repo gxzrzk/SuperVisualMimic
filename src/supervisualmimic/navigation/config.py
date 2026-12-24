@@ -19,7 +19,7 @@ class NavigationCfg:
   max_yaw: float = math.radians(100)
   min_speed: float = 0.4
   max_speed: float = 1.3
-  episode_seconds: float = 25.0
+  episode_seconds: float = 15.0
   seed: int = 42
 
   @property

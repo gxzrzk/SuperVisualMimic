@@ -253,6 +253,11 @@ class WorldModelEnv(ABC):
       next_aux_state, next_rep_state = self.dynamics(
         rep_state, action, aux_state, sim_ctx, self.terrain_feat
       )
+    return self._score_step(next_aux_state, next_rep_state, action, last_action)
+
+  def _score_step(
+    self, next_aux_state, next_rep_state, action, last_action, *, bodies=None
+  ):
     next_joint_state = self.representation.joint_state(next_rep_state)
     ref_body_pos_w, ref_body_quat_w, ref_body_lin_vel_w, ref_body_ang_vel_w = (
       self._ref_body_state
@@ -268,9 +273,11 @@ class WorldModelEnv(ABC):
       ref_body_quat_w,
       ref_body_lin_vel_w,
       ref_body_ang_vel_w,
+      bodies=bodies,
     )
     if self._classroom_inputs is not None:
-      bodies = self.representation.world_frame_bodies(next_aux_state, next_rep_state)
+      if bodies is None:
+        bodies = self.representation.world_frame_bodies(next_aux_state, next_rep_state)
       step = self._classroom_inputs(self, bodies[0])
       terms = classroom_rewards(step, *bodies, self._classroom_dt)
       reward = reward + self._classroom_weight * self._classroom_dt * terms.total()

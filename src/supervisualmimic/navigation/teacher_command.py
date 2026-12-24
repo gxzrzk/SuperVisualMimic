@@ -63,7 +63,7 @@ class TeacherGoalCommand:
     self._update(ids, xy[ids].float(), yaw[ids].float())
     return s.command
 
-  def _update(self, ids: Tensor, xy: Tensor, yaw: Tensor):
+  def _update(self, ids: Tensor, xy: Tensor, yaw: Tensor, *, fixed_goal=False):
     s, p, cfg = self.state, self.planner, self.cfg
     active = ~s.timed_out[ids]
     has_goal = s.goal_node[ids] >= 0
@@ -71,7 +71,12 @@ class TeacherGoalCommand:
       active & has_goal & ((xy - s.final_goal[ids]).norm(dim=-1) <= cfg.reach_distance)
     )
     s.goals_reached[ids] += reached.long()
-    fresh = active & (~has_goal | reached)
+    if fixed_goal:
+      # An imagined rollout cannot draw a new goal from the live sampler.
+      active = active & ~reached
+      fresh = torch.zeros_like(active)
+    else:
+      fresh = active & (~has_goal | reached)
     new_ids = ids[fresh]
     if len(new_ids):
       new_xy = xy[fresh]

@@ -100,7 +100,13 @@ class BpttPolicyLearner:
       module.eval()
       module.requires_grad_(False)
     starts = [self.wm_env.sample_initial_states() for _ in range(self.cfg.num_batches)]
-    return self._captured_update(torch.stack(starts))
+    # A sparse teacher query changes shape and branches on simulated state.
+    update = (
+      self._update_from
+      if getattr(self.wm_env, "eager_policy_update", False)
+      else self._captured_update
+    )
+    return update(torch.stack(starts))
 
   def _update_from(self, starts: TensorDict) -> dict[str, torch.Tensor]:
     totals: dict[str, torch.Tensor] = {}

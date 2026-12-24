@@ -1,6 +1,7 @@
 """Stage 2 browser viewer. The Teacher mode needs no policy weights."""
 
 import argparse
+from functools import partial
 from pathlib import Path
 
 import mujoco as mj
@@ -21,13 +22,19 @@ from supervisualmimic.stage1.playback import (
 from supervisualmimic.tasks.task_spec import TaskSpec
 
 from .environment import configure
-from .scene import HULLS, place
+from .scene import VIEWER_HULLS, VIEWER_SPEED, add_scene, place
 from .teacher import DodgeTeacher
 
 
 class PatrolPlayback(Playback):
-  configure_env = staticmethod(configure)
-  teacher_cls = DodgeTeacher
+  teacher_cls = staticmethod(
+    partial(DodgeTeacher, patrol_count=len(VIEWER_HULLS), patrol_speed=VIEWER_SPEED)
+  )
+
+  @staticmethod
+  def configure_env(env, cfg):
+    configure(env, cfg)
+    env.scene.spec_fn = partial(add_scene, hulls=VIEWER_HULLS)
 
   def __init__(self, seed=42, mode="Vision", *, training_noise=False):
     self.mode = mode
@@ -41,7 +48,7 @@ class PatrolPlayback(Playback):
     self.action_rng = torch.Generator()
     super().__init__(seed)
     self.noisy = training_noise
-    self.furniture.update(self.model.geom(h).id for h in HULLS)
+    self.furniture.update(self.model.geom(h).id for h in VIEWER_HULLS)
 
   def scene_boxes(self, offset=0):
     return self.teacher.patrol.boxes(offset)

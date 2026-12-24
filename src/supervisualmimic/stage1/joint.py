@@ -33,28 +33,39 @@ def goals(
   scene_at_lags=None,
   *,
   split_noise=False,
+  depth_history=None,
+  step=0,
 ):
   # Motion targets on Vision rows are private labels for the BC anchor.
   # Only Vision rows need rendering. Bound temporary ray-intersection storage.
   n = len(aux) // 2
-  seen_aux, seen_joints, noise = feed.read()
-  inputs = (commands, seen_aux, seen_joints, terrain_ids, noise)
-  if scene_at_lags is not None:
-    inputs += (scene_at_lags(feed.last_lags),)
-  sense = specs[-1].sense_goal
-  with torch.no_grad():
-    boundary = n + n // 2 if split_noise else len(aux)
-    images = []
-    # Keep one ray cast per chunk even when it spans both noise groups.
-    # Separate passes per noise group duplicated geometry nodes in the policy graph.
-    for i in range(n, len(aux), 512):
-      end = min(i + 512, len(aux))
-      chunk = [x[i:end] for x in inputs]
-      if end <= boundary:
-        images.append(sense(*chunk))
-      else:
-        images.append(sense(*chunk, noisy_rows=max(0, boundary - i)))
-    vision = torch.cat(images)
+  if depth_history is not None:
+    pixels = depth_history.read(step, feed, terrain_ids, scene_at_lags)
+    vision = torch.cat((pixels, commands[n:]), -1)
+  else:
+    seen_aux, seen_joints, noise = feed.read()
+    inputs = (commands, seen_aux, seen_joints, terrain_ids, noise)
+    if scene_at_lags is not None:
+      inputs += (scene_at_lags(feed.last_lags),)
+    sense = specs[-1].sense_goal
+    with torch.no_grad():
+      boundary = n + n // 2 if split_noise else len(aux)
+      images = []
+      # Keep one ray cast per chunk even when it spans both noise groups.
+      # Separate passes per noise group duplicated geometry nodes in the policy graph.
+      for i in range(n, len(aux), 512):
+        end = min(i + 512, len(aux))
+        chunk = [x[i:end] for x in inputs]
+        if end <= boundary:
+          images.append(sense(*chunk))
+        else:
+          images.append(sense(*chunk, noisy_rows=max(0, boundary - i)))
+      vision = torch.cat(images)
+  return pack_goals(vision, window, aux)
+
+
+def pack_goals(vision, window, aux):
+  """Vision rows occupy the second half. Motion references supervise both halves."""
   return {
     "vision": torch.cat((torch.zeros_like(vision), vision)),
     "motion": motion_goal(window, aux),
@@ -87,6 +98,8 @@ class JointReplay(ReplayBuffer):
     )
     return rows, age
 
+  sequence_fields = ()
+
   def starts(
     self, history, batch_size, horizon, *, motion_only=False, split_noise=False
   ):
@@ -110,5 +123,8 @@ class JointReplay(ReplayBuffer):
     slots = slots.gather(1, offsets.minimum(last[:, None]))
     batch["reference"] = self.windows[rows[:, None], slots]
     batch["commands"] = self._storage["teacher_command"][rows[:, None], slots]
+    for key in self.sequence_fields:
+      if key in self._storage:
+        batch[key] = self._storage[key][rows[:, None], slots]
     batch["last"] = last
     return batch

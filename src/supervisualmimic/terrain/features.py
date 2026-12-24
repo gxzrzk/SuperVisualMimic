@@ -29,11 +29,11 @@ _MERGE_DISTANCE = 0.03
 
 
 def _probe_points(
-  model: mujoco.MjModel, body_ids: list[int]
+  model: mujoco.MjModel, body_ids: list[int], *, capsule_midpoints: bool = False
 ) -> tuple[list[int], np.ndarray, np.ndarray]:
   """Sphere centers of the robot's collision geoms: a sphere's center and a
-  capsule's two end centers. Returns each point's row in ``body_ids``, its
-  position in that body's frame and its radius."""
+  capsule's two end centers (optionally also its midpoint). Returns each
+  point's row in ``body_ids``, its position in that body's frame and its radius."""
   rows: list[int] = []
   local: list[np.ndarray] = []
   radius: list[float] = []
@@ -50,6 +50,8 @@ def _probe_points(
       mujoco.mju_quat2Mat(rot, model.geom_quat[geom])
       axis = rot.reshape(3, 3)[:, 2] * size[1]
       centers = [center + axis, center - axis]
+      if capsule_midpoints:
+        centers.append(center)
     else:
       raise ValueError(f"unsupported collision geom type on {model.geom(geom).name}")
     row = body_ids.index(body)

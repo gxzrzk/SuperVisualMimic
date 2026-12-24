@@ -134,7 +134,8 @@ def test_classroom_terrain_probes_opt_in():
   assert tracker.enable_terrain_probes and tracker.wm_terrain_features
 
 
-def test_shared_tracking_soft_termination_and_hard_boundaries():
+@pytest.mark.parametrize("share_fk", [False, True])
+def test_shared_tracking_soft_termination_and_hard_boundaries(share_fk):
   from supervisualmimic.representations import StateRepresentation
   from supervisualmimic.stage1.runner import JointWorld
 
@@ -176,11 +177,17 @@ def test_shared_tracking_soft_termination_and_hard_boundaries():
     def joint_state(self, rep):
       return rep.repeat(1, 2)
 
+    calls = 0
+
     def world_frame_bodies(self, aux, rep):
+      self.calls += 1
       return aux[:, None, :3], torch.eye(3).repeat(n, 1, 1, 1), vel, vel
 
   world.representation = Rep()
+  if share_fk:
+    world.body_fk = world.representation.world_frame_bodies
   *_, done, reward = world._wm_step(action, root, action, action, None)
+  assert world.representation.calls == (1 if share_fk else 2)
   torch.testing.assert_close(reward[:4], reward[4:])
   torch.testing.assert_close(reward[[0, 2, 3, 4, 6, 7]], torch.full((6,), 0.1))
   torch.testing.assert_close(

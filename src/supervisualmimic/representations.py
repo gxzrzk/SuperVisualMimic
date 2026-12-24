@@ -449,6 +449,8 @@ class StateRepresentation(nn.Module, ABC):
     target_body_quat_w: torch.Tensor,
     target_body_lin_vel_w: torch.Tensor,
     target_body_ang_vel_w: torch.Tensor,
+    *,
+    bodies: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
   ) -> torch.Tensor:
     """Per-env scalar reward used for WM-env rollouts.
 
@@ -456,9 +458,11 @@ class StateRepresentation(nn.Module, ABC):
     replay buffer stores them; :class:`supervisualmimic.models.Dynamics` is the sole
     place the raw→proc transform is applied.
     """
+    if bodies is None:
+      bodies = self.world_frame_bodies(next_aux_state, next_rep_state)
     return tracking_reward(
       next_aux_state,
-      *self.world_frame_bodies(next_aux_state, next_rep_state),
+      *bodies,
       next_joint_state,
       action,
       last_action,

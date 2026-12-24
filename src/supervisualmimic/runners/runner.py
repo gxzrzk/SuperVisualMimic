@@ -131,10 +131,18 @@ class SuperVisualMimicRunnerCfg(BaseRunnerCfg):
   latent_dim: int = 32
   actor_hidden_dims: tuple[int, ...] = (2048, 1024, 512, 256)
   critic_hidden_dims: tuple[int, ...] = (256, 128)
+  accelerate_imagination: bool = False
+  imagination_replan: bool = False
+  """Enable deviation-triggered reference changes in Stage 2 imagination."""
+  future_patrol_weight: float = 0.0
   latent_bc_weight: float = 1e-1
   """Weight on the latent BC loss pulling non-anchor encoders toward the
   anchor encoder's latent on the same state. 0 disables, and so does a slot mix
   that gives the anchor, the motion task, no robots."""
+  latent_bc_sigma: float | None = None
+  """Welsch bandwidth in latent RMS units. Other tasks keep squared loss by default."""
+  action_bc_weight: float = 0.0
+  """Weight of the Vision action MSE against the same-state Motion policy."""
   tasks: TasksCfg = field(default_factory=TasksCfg)
   """Per-task hyperparameters."""
   slot_mix: dict[str, float] = field(
@@ -294,6 +302,8 @@ def build_actor(
     latent_dim=cfg.latent_dim,
     hidden_dims=cfg.actor_hidden_dims,
     latent_bc_weight=cfg.latent_bc_weight,
+    latent_bc_sigma=cfg.latent_bc_sigma,
+    action_bc_weight=cfg.action_bc_weight,
     history_length=cfg.history_length,
   ).to(device)
 

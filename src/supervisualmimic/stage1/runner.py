@@ -49,43 +49,54 @@ class JointWorld(MultiTaskWorldModelEnv):
   split_noise = False
   scene_at_lags = None
 
-  def _vision_inputs(self):
-    return self.commands[:, self.t]
+  def _current_reference(self):
+    bodies = tuple(body[:, self.t] for body in self.target)
+    return self.ref[:, self.t], self.commands[:, self.t], bodies
 
   def _update_goal(self):
-    self._ref_body_state = tuple(body[:, self.t] for body in self.target)
+    window, command, self._ref_body_state = self._current_reference()
     if self._feed is None:
-      self._wm_goal_obs = motion_goal(self.ref[:, self.t], self.aux_state)
+      self._wm_goal_obs = motion_goal(window, self.aux_state)
       self._task_goal_obs = {"motion": self._wm_goal_obs}
       return
     self._task_goal_obs = goals(
       self.task_specs,
       self._feed,
       self.terrain_ids,
-      self._vision_inputs(),
+      command,
       self.aux_state,
-      self.ref[:, self.t],
+      window,
       self.scene_at_lags,
       split_noise=self.split_noise,
+      depth_history=self.depth_history,
+      step=self.t,
     )
     self._wm_goal_obs = self._task_goal_obs["motion"]
 
   def collision_boxes(self):
     return self.boxes
 
-  def _wm_step(self, rep_state, aux_state, action, last_action, sim_ctx):
-    # Use the original tracking reward and reference-relative soft termination.
-    aux, rep, joints, prob, reward = super()._wm_step(
-      rep_state, aux_state, action, last_action, sim_ctx
+  body_fk = None
+  depth_history = None
+
+  def _obstacle_reward(self, reward, bodies, boxes, distance, normals=None):
+    return reward
+
+  def _score_step(self, aux, rep, action, last_action):
+    # Keep the FK graph for the reward. Collision detection only reads positions.
+    bodies = self.body_fk(aux, rep) if self.body_fk is not None else None
+    aux, rep, joints, prob, reward = super()._score_step(
+      aux, rep, action, last_action, bodies=bodies
     )
     with torch.no_grad():
-      points = self.representation.world_frame_bodies(aux, rep)[0]
-      distance, _ = box_signed_distance(
-        points[:, :, None], self.collision_boxes()[:, None]
-      )
+      if bodies is None:
+        bodies = self.representation.world_frame_bodies(aux, rep)
+      boxes = self.collision_boxes()
+      distance, normals = box_signed_distance(bodies[0][:, :, None], boxes[:, None])
       collision = (distance <= self.radii[:, None]).any(dim=(1, 2))
       outside = aux[:, :2].abs().amax(-1) > 5
       hard = collision | outside | (self.last <= self.t)
+    reward = self._obstacle_reward(reward, bodies, boxes, distance, normals)
     return aux, rep, joints, torch.where(hard, 1.0, prob), reward
 
 

@@ -20,6 +20,7 @@ from supervisualmimic.tasks.terrain_env_cfgs import terrain_gencoord_env_cfg
 
 from .environment import configure
 from .runner import JointRunner
+from .sync import LiveSync
 
 
 def start_logging(directory, cfg, args):
@@ -37,7 +38,7 @@ def start_logging(directory, cfg, args):
         raise RuntimeError("No authenticated W&B viewer")
     except Exception as error:
       print(
-        f"[WARNING] W&B verification failed ({type(error).__name__}). Saving offline for wandb sync."
+        f"[WARNING] W&B verification failed ({type(error).__name__}). Recording locally with live sync retries."
       )
       mode = "offline"
   run = wandb.init(
@@ -51,10 +52,15 @@ def start_logging(directory, cfg, args):
   info = {"id": run.id, "mode": mode, "directory": str(Path(run.dir).parent)}
   (directory / "wandb.json").write_text(json.dumps(info, indent=2))
   print("[INFO] W&B", info)
+  if args.wandb == "online" and run.offline:
+    uploader = LiveSync(directory, info["directory"])
+    uploader.poll()
+    return uploader
+  return None
 
 
 class Trainer(JointRunner):
-  def train_joint(self, folder):
+  def train_joint(self, folder, uploader=None):
     cfg = self.cfg
     self.log_dir = folder
     write_run_file(folder, self.recipe, self.task_id, cfg)
@@ -102,6 +108,8 @@ class Trainer(JointRunner):
               accum[f"{group}/patrol_collision"] / episodes
             )
           metrics[f"{group}/goals_per_episode"] = accum[f"{group}/goals"] / episodes
+        if hasattr(self.wm_env, "safety_metrics"):
+          metrics.update(self.wm_env.safety_metrics())
         if cfg.latent_bc_weight:
           metrics["Train/bc_weight"] = cfg.latent_bc_weight
         if (
@@ -132,6 +140,8 @@ class Trainer(JointRunner):
         count = 0
         wm_time = policy_time = 0.0
         accum.clear()
+        if uploader is not None:
+          uploader.poll()
       if i % cfg.snapshot_interval == 0 or i == cfg.max_iterations:
         self._save_weights(folder)
         self._save_snapshot(folder, i)
@@ -148,6 +158,21 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
     description="Stage 2 classroom patrol" if stage2 else __doc__
   )
   if stage2:
+    parser.add_argument(
+      "--no-imagination-replan",
+      action="store_true",
+      help="Use recorded references throughout imagined rollouts",
+    )
+    parser.add_argument(
+      "--no-imagination-acceleration",
+      action="store_true",
+      help="Disable compiled FK, shared body positions and depth history caching",
+    )
+    parser.add_argument(
+      "--no-future-patrol",
+      action="store_true",
+      help="Disable the Stage 2 Vision patrol forecast penalty",
+    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
       "--joint",
@@ -200,16 +225,24 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
     parser.error(
       "Stage 2 joint environment and policy batch sizes must be multiples of 4"
     )
+  recipe = recipes.get("five-view")
+  cfg = recipe.make_runner_cfg()
+  if stage2:
+    cfg.policy.horizon = 48
+  if args.smoke:
+    cfg.policy.horizon = 4
+  min_iterations = max(cfg.wm.horizon, cfg.policy.horizon + 1)
   if (
     args.num_envs < 2
     or args.num_envs % 2
     or args.batch_size < 2
     or args.batch_size % 2
     or args.snapshot_interval <= 0
-    or args.iterations < (8 if args.smoke else 33)
+    or args.iterations < min_iterations
   ):
     parser.error(
-      "Use positive even environment and policy batch sizes and enough steps for replay (33, smoke 8)."
+      "Use positive even environment and policy batch sizes and at least "
+      f"{min_iterations} iterations for replay."
     )
   device = setup_device("cuda:0")
   torch.manual_seed(args.seed)
@@ -220,8 +253,6 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
   print("[INFO] Run directory:", folder)
   clips = str(paths.data_dir() / "dodge_new/train/walk/*.npz")
   paths.require_clips(clips)
-  recipe = recipes.get("five-view")
-  cfg = recipe.make_runner_cfg()
   cfg.wandb_project = args.project
   cfg.run_name = "Classroom-Joint-Tracking"
   if stage2:
@@ -235,7 +266,6 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
   cfg.snapshot_interval = args.snapshot_interval
   cfg.policy.batch_size = args.batch_size
   if args.smoke:
-    cfg.policy.horizon = 4
     cfg.wm.batch_size = 32
     cfg.wm.num_batches = 1
     cfg.buffer_size = 64
@@ -247,9 +277,13 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
   env_cfg.commands["motion"].motion_file = clips
   if stage2:
     configure_env(env_cfg, cfg, joint=args.joint)
+    if args.no_future_patrol:
+      cfg.future_patrol_weight = 0.0
+    cfg.imagination_replan = not args.no_imagination_replan
+    cfg.accelerate_imagination = not args.no_imagination_acceleration
   else:
     configure_env(env_cfg, cfg, terrain_probes=args.terrain_probes)
-  start_logging(folder, cfg, args)
+  uploader = start_logging(folder, cfg, args)
   try:
     env = create_env(env_cfg, args.num_envs, device)
     try:
@@ -261,17 +295,17 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
         device,
         **({"fresh_vision": True} if stage2 and args.from_stage1 else {}),
       )
-      runner.train_joint(folder)
+      runner.train_joint(folder, uploader)
     finally:
       env.close()
   except BaseException:
     wandb.finish(exit_code=1)
     raise
-  wandb.finish()
-  if args.wandb == "online":
-    from .sync import sync
-
-    sync(folder)
+  else:
+    wandb.finish()
+  finally:
+    if uploader is not None:
+      uploader.finish()
 
 
 if __name__ == "__main__":

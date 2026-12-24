@@ -10,6 +10,7 @@ import mujoco as mj
 import numpy as np
 import torch
 
+from supervisualmimic.navigation import NavigationCfg
 from supervisualmimic.terrain.classroom import FURNITURE, add_classroom
 from supervisualmimic.terrain.obstacles import parkour_g1_robot_cfg
 
@@ -166,7 +167,8 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--device", default="cpu")
   parser.add_argument("--seed", type=int, default=42)
-  parser.add_argument("--seconds", type=float, default=25)
+  duration = NavigationCfg().episode_seconds
+  parser.add_argument("--seconds", type=float, default=duration)
   parser.add_argument(
     "--live", action="store_true", help="Open the interactive MuJoCo viewer"
   )
@@ -174,8 +176,8 @@ def main():
     "--output", type=Path, default=Path("videos/teacher/reference.mp4")
   )
   args = parser.parse_args()
-  if not 0 < args.seconds <= 25:
-    parser.error("Choose a duration in (0, 25] seconds")
+  if not 0 < args.seconds <= duration:
+    parser.error(f"Choose a duration in (0, {duration:g}] seconds")
   torch.set_num_threads(min(4, torch.get_num_threads()))
   t = ClassroomTeacher(1, device=args.device, seed=args.seed)
   t.reset()

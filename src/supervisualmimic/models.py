@@ -308,6 +308,8 @@ class MultiEncoderAE(nn.Module):
     hidden_dims: tuple[int, ...],
     latent_bc_weight: float,
     history_length: int,
+    latent_bc_sigma: float | None = None,
+    action_bc_weight: float = 0.0,
   ):
     super().__init__()
     if not task_specs:
@@ -316,6 +318,10 @@ class MultiEncoderAE(nn.Module):
     self.history_length = history_length
     self.latent_dim = latent_dim
     self.latent_bc_weight = latent_bc_weight
+    if latent_bc_sigma is not None and latent_bc_sigma <= 0:
+      raise ValueError("latent_bc_sigma must be positive")
+    self.latent_bc_sigma = latent_bc_sigma
+    self.action_bc_weight = action_bc_weight
     self.task_specs = task_specs
     self._task_names = [ts.name for ts in task_specs]
     # Anchor: the first task. The aux-loss hook regularizes each non-anchor
@@ -405,7 +411,8 @@ class MultiEncoderAE(nn.Module):
     embeddings: dict[str, torch.Tensor],
   ) -> torch.Tensor:
     """Per-env BC loss pulling each non-anchor encoder's latent toward the
-    anchor encoder's latent on the same state.
+    anchor encoder's latent on the same state. Vision can also match the
+    anchor's decoded action before exploration noise.
 
     Goals are detached before the BC encoder forwards so BC's gradient only
     updates the non-anchor encoder's parameters — never the decoder or the
@@ -419,7 +426,10 @@ class MultiEncoderAE(nn.Module):
     """
     out = torch.zeros(obs_td.shape[0], device=obs_td.device)
     anchor_lo, anchor_hi = slots[0]
-    if not self.training or self.latent_bc_weight == 0.0 or anchor_lo == anchor_hi:
+    # Collection runs in inference_mode even when the actor stays in train mode.
+    if not self.training or torch.is_inference_mode_enabled() or anchor_lo == anchor_hi:
+      return out
+    if self.latent_bc_weight == 0.0 and self.action_bc_weight == 0.0:
       return out
     anchor = self._anchor
     anchor_goal_d = self._goal(anchor, obs_td, 0, obs_td.shape[0]).detach()
@@ -427,13 +437,34 @@ class MultiEncoderAE(nn.Module):
       if name == anchor or lo == hi:
         continue
       encoder = self.encoders[name]
+      history = history_n[lo:hi].detach()
       if isinstance(encoder, HistoryGoalEncoder):
-        z = torch.tanh(encoder.head(embeddings[name], history_n[lo:hi].detach()))
+        embedding = embeddings[name]
+        if obs_td[f"goal_{name}"].requires_grad:
+          embedding = encoder.embed(self._goal(name, obs_td, lo, hi).detach())
+        z = torch.tanh(encoder.head(embedding, history))
       else:
         z = torch.tanh(encoder(self._goal(name, obs_td, lo, hi).detach()))
       with torch.no_grad():
         z_anchor = torch.tanh(self.encoders[anchor](anchor_goal_d[lo:hi]))
-      out[lo:hi] = self.latent_bc_weight * ((z - z_anchor) ** 2).mean(dim=-1)
+      distance = (z - z_anchor).square().mean(dim=-1)
+      if self.latent_bc_sigma is not None:
+        # Welsch on the whole latent vector, with unit slope at zero distance.
+        scale = 2.0 * self.latent_bc_sigma**2
+        distance = -scale * torch.expm1(-distance / scale)
+      loss = self.latent_bc_weight * distance
+      if name == "vision" and self.action_bc_weight:
+        h = history.flatten(1)
+        with torch.no_grad():
+          target = self.decoder(torch.cat((z_anchor, h), dim=1))
+        # Keep the decoder Jacobian with respect to z, but freeze its weights
+        # only for this BC pass. The policy return still trains the decoder.
+        params = {k: p.detach() for k, p in self.decoder.named_parameters()}
+        action = torch.func.functional_call(
+          self.decoder, params, (torch.cat((z, h), dim=1),)
+        )
+        loss = loss + self.action_bc_weight * (action - target).square().mean(dim=-1)
+      out[lo:hi] = loss
     return out
 
   def auxiliary_loss(self) -> torch.Tensor:

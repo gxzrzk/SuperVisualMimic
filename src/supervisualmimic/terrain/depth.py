@@ -433,7 +433,30 @@ class DepthCamera(nn.Module):
     *,
     noisy_rows: int,
   ) -> torch.Tensor:
-    body_pos, body_quat = self._body_poses(aux_state, joint_pos)
+    depth = self.raw_depth(
+      aux_state,
+      joint_pos,
+      terrain_ids,
+      episode_noise,
+      dynamic_boxes,
+      noisy_rows=noisy_rows,
+    )
+    return self.process_depth(depth, episode_noise, noisy_rows)
+
+  def raw_depth(
+    self,
+    aux_state,
+    joint_pos,
+    terrain_ids,
+    episode_noise,
+    dynamic_boxes,
+    *,
+    noisy_rows,
+    body_poses=None,
+  ):
+    """Clipped metres with the episode's camera pose, before image noise."""
+    fk = self._body_poses if body_poses is None else body_poses
+    body_pos, body_quat = fk(aux_state, joint_pos)
     rotation = matrix_from_quat(body_quat[:, 0])
     mount_pos, rays = self._mount_pos, self._rays
     if noisy_rows and self._noise is not None:
@@ -454,7 +477,10 @@ class DepthCamera(nn.Module):
         origin, directions, body_pos[:, 1:], body_quat[:, 1:], aux_state, joint_pos
       )
       distance = torch.minimum(distance, to_robot)
-    depth = (distance * self._ray_cos).clamp(self.cfg.near, self.cfg.far)
+    return (distance * self._ray_cos).clamp(self.cfg.near, self.cfg.far)
+
+  def process_depth(self, depth, episode_noise, noisy_rows):
+    """Draw fresh pixel noise at every read, even for a cached frame."""
     if noisy_rows and self._noise is not None and episode_noise is not None:
       image = depth[:noisy_rows].view(-1, self.cfg.height, self.cfg.width)
       offset = image_offset(episode_noise[:noisy_rows]).repeat_interleave(
@@ -462,8 +488,6 @@ class DepthCamera(nn.Module):
       )
       noisy = self._noise(image, offset).reshape(noisy_rows, -1)
       depth = (
-        noisy
-        if noisy_rows == len(aux_state)
-        else torch.cat((noisy, depth[noisy_rows:]))
+        noisy if noisy_rows == len(depth) else torch.cat((noisy, depth[noisy_rows:]))
       )
     return (depth - self.cfg.near) / (self.cfg.far - self.cfg.near) - 0.5

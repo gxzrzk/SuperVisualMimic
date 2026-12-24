@@ -14,8 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 from supervisualmimic.terrain.classroom import FURNITURE
 from supervisualmimic.terrain.obstacles import parkour_g1_robot_cfg
 
-from .patrol import HULLS
-from .scene import add_scene, place
+from .scene import VIEWER_HULLS, VIEWER_SPEED, add_scene, place
 from .teacher import DodgeTeacher, State
 
 
@@ -30,7 +29,7 @@ def overlay(rgb, t, r, step, trail, boxes, lines):
   im = Image.fromarray(rgb)
   d = ImageDraw.Draw(im)
   navy, mint, white, gold = "#102237", "#5fedd2", "#f7fbff", "#ffc04b"
-  colors = ("#ff6735", "#419aff")
+  colors = ("#ff6735", "#419aff", "#c887ff", "#a3e635")
 
   def text(x, y, s, size=19, c=white):
     d.text((x, y), s, fill=c, font=font(size), anchor="lm")
@@ -42,6 +41,9 @@ def overlay(rgb, t, r, step, trail, boxes, lines):
   text(24, 28, "STAGE 2    /    CBF 避让", 24, mint)
   state = State(int(t.state[r]))
   status = ["正常运动", "准备起跳", "腾空", "落地恢复"][state]
+  turning = state == State.AIRBORNE and int(t.kind[r]) != 2
+  if turning:
+    status = "转身"
   text(
     335,
     28,
@@ -49,10 +51,10 @@ def overlay(rgb, t, r, step, trail, boxes, lines):
     20,
     mint if state == State.NORMAL else gold,
   )
-  text(682, 28, "巡航速度   1.50 m/s")
+  text(682, 28, f"巡航速度   {t.patrol.routes.speed:.2f} m/s")
   text(944, 28, f"到达目标   {int(t.nav.state.goals_reached[r])}")
   text(1148, 28, f"{step / 50:05.2f} s")
-  d.rounded_rectangle((981, 78, 1258, 412), 14, navy)
+  d.rounded_rectangle((981, 78, 1258, 438), 14, navy)
   d.rectangle((1005, 98, 1235, 328), outline="#69819a", width=2)
   for box in FURNITURE:
     x, y = xy(box.center)
@@ -72,7 +74,13 @@ def overlay(rgb, t, r, step, trail, boxes, lines):
   text(1005, 350, "主机器人", 17, mint)
   text(1150, 350, "终点", 17, gold)
   for i, c in enumerate(colors):
-    text(1005 + i * 120, 385, f"巡航 {i + 1}  ·  {'AB'[t.patrol.route[r, i]]}", 16, c)
+    text(
+      1005 + (i % 2) * 120,
+      385 + (i // 2) * 30,
+      f"巡航 {i + 1}  ·  {'AB'[t.patrol.route[r, i] % 2]}",
+      16,
+      c,
+    )
   d.rectangle((0, 630, 1279, 719), navy)
   angle, speed = t.command[r].tolist()
   clip = t.db.names[t.db.clip[t.frame[r]]]
@@ -83,6 +91,8 @@ def overlay(rgb, t, r, step, trail, boxes, lines):
     "后退" if "backward" in clip else "侧步",
     status,
   ][tier]
+  if turning:
+    label = "导航转向" if tier == 0 else "转身避让"
   if t.matcher.waiting[r]:
     label = "站稳等待"
   d.rounded_rectangle((22, 78, 301, 131), 12, navy)
@@ -110,16 +120,23 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--row", type=int, default=17, choices=range(64))
   parser.add_argument("--seed", type=int, default=42)
+  parser.add_argument("--device", default="cpu", help="Teacher inference device")
   parser.add_argument(
     "--output", type=Path, default=Path("VIDEOS/teacher_cbf_smooth.mp4")
   )
   args = parser.parse_args()
   torch.set_num_threads(4)
   r = args.row
-  t = DodgeTeacher(64, seed=args.seed)
+  t = DodgeTeacher(
+    64,
+    seed=args.seed,
+    device=args.device,
+    patrol_count=len(VIEWER_HULLS),
+    patrol_speed=VIEWER_SPEED,
+  )
   t.reset()
   spec = parkour_g1_robot_cfg().spec_fn()
-  add_scene(spec, "")
+  add_scene(spec, "", hulls=VIEWER_HULLS)
   m = spec.compile()
   m.vis.global_.offwidth, m.vis.global_.offheight = 1280, 720
   m.vis.quality.offsamples = 2
@@ -132,13 +149,14 @@ def main():
   opt = mj.MjvOption()
   opt.geomgroup[:] = [1, 1, 1, 0, 0, 0]
   furniture = [m.geom("classroom_" + b.name).id for b in FURNITURE]
-  hulls = [m.geom(h).id for h in HULLS]
+  hulls = [m.geom(h).id for h in VIEWER_HULLS]
+  path = t.patrol.routes.pose(
+    t.patrol.route[r, :, None],
+    t.patrol.origin[r, :, None]
+    + torch.arange(t.nav.max_steps + 1, device=t.ids.device) * t.patrol.stride,
+  )[0]
   lines = [
-    [
-      (1120 + 23 * x, 213 - 23 * y)
-      for x, y in t.patrol.routes.table[i, ::64, :2].tolist()
-    ]
-    for i in t.patrol.route[r]
+    [(1120 + 23 * x, 213 - 23 * y) for x, y in points] for points in path.tolist()
   ]
   trail = []
   hits = np.zeros(2, dtype=int)
@@ -155,9 +173,9 @@ def main():
     )
     writer.send(None)
     try:
-      for i in range(1250):
-        data.qpos[:] = t.pose[r].numpy()
-        boxes = t.patrol.boxes()[r].numpy()
+      for i in range(t.nav.max_steps):
+        data.qpos[:] = t.pose[r].cpu().numpy()
+        boxes = t.patrol.boxes()[r].cpu().numpy()
         place(data, boxes)
         mj.mj_forward(m, data)
         for j, group in enumerate((furniture, hulls)):

@@ -13,23 +13,120 @@ from supervisualmimic.stage2.train import history_boxes, load_actor_weights
 from supervisualmimic.terrain.obstacles import parkour_g1_robot_cfg
 
 
+def test_training_patrol_mix_survives_resets_and_replay():
+  from supervisualmimic.stage2.patrol import INACTIVE_ROUTE, PARK_XY, Patrol
+
+  patrol = Patrol(4096, "cpu", 42)
+  ids = torch.arange(4096)
+  patrol.reset(ids, torch.zeros(4096, 2))
+  assert patrol.stride == pytest.approx(1.5 * 0.02)
+  active = patrol.route != INACTIVE_ROUTE
+  assert active[:, :2].all()
+  assert torch.equal(active[:, 2], active[:, 3])
+  assert (~active[:, 2]).sum() == 1229
+  assert active[:, 2].sum() == 2867
+  assert (~active[:, 2]).reshape(4, -1).sum(1).tolist() == [307, 307, 308, 307]
+  subset = ids[1::3]
+  patrol.reset(subset, torch.zeros(len(subset), 2))
+  assert torch.equal(patrol.route != INACTIVE_ROUTE, active)
+
+  # Replay density comes from recorded routes, not sampled batch indices.
+  rows = torch.tensor([1, 0, 4, 3])
+  route = patrol.route[rows]
+  lags = torch.tensor([[0, 5, 10]]).expand(4, -1)
+  boxes = history_boxes(patrol.routes, route, patrol.origin[rows], rows + 30, lags)
+  assert boxes.shape == (4, 3, 4, 10)
+  assert (boxes[::2, :, 2:, :2] == PARK_XY).all()
+  assert (boxes[1::2, :, :, :2].abs() < 5).all()
+  assert (boxes[:, :, :2, :2].abs() < 5).all()
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_patrol_spawns_on_distinct_edges_with_random_destinations(count):
+  from supervisualmimic.stage2.patrol import NETWORKS, Patrol, network_nodes
+
+  ids = torch.arange(1024)
+  patrol = Patrol(len(ids), "cpu", 42, count=count)
+  robot = torch.zeros(len(ids), 2)
+  patrol.reset(ids, robot)
+  xy = patrol.boxes()[..., :2]
+  sides = torch.stack(
+    (xy[..., 0] == 4.16, xy[..., 0] == -4.16, xy[..., 1] == 4.37, xy[..., 1] == -4.37),
+    dim=-1,
+  )
+  assert (sides.sum(-1) == 1).all()
+  assert (sides.sum(1) <= 1).all()
+  assert sides.any(0).all()
+  assert not patrol.origin.any()
+  trips = patrol.routes.trips(patrol.route)
+  start = (trips[..., 0] // 14) % 8
+  dest = (trips[..., 1] // 14) % 8
+  for i in range(8):
+    assert set(dest[start == i].tolist()) == set(range(8)) - {i}
+
+  # Reset only selected worlds with the main robot right at a patrol endpoint.
+  old = patrol.route.clone()
+  patrol.age.fill_(10)
+  nodes = torch.tensor([network_nodes(*dims)[:8] for dims in NETWORKS]).reshape(-1, 2)
+  robot = nodes.repeat(32, 1)
+  patrol.reset(ids[::2], robot)
+  assert (patrol.boxes()[::2, :, :2] - robot[:, None]).norm(dim=-1).min() >= 1.2
+  assert torch.equal(old[1::2], patrol.route[1::2])
+  assert (patrol.age[1::2] == 10).all() and not patrol.age[::2].any()
+
+
 def test_speed_wrap_history_and_overlap():
   routes = Routes("cpu")
   ids = torch.arange(2)[:, None]
   phase = torch.arange(2100) * STRIDE
-  xy, _ = routes.pose(ids, phase)
+  xy, yaw = routes.pose(ids, phase)
   step = xy.diff(dim=1).norm(dim=-1)
-  assert (step - 0.03).abs().max() < 0.0001
-  torch.testing.assert_close(
-    xy, routes.pose(ids, phase + routes.length[:, None])[0], atol=3e-5, rtol=0
-  )
+  # A control interval straddling a corner or reversal has a shorter chord.
+  assert step.max() <= STRIDE + 1e-5
+  assert (step[yaw.diff(dim=1) == 0] - STRIDE).abs().max() < 1e-5
+  period = 2 * routes.length[routes.trips(ids)].sum(-1)
+  torch.testing.assert_close(xy, routes.pose(ids, phase + period)[0], atol=5e-5, rtol=0)
   age = torch.tensor([1, 15])
   lag = torch.tensor([[3, 5, 7], [4, 6, 8]])
   boxes = history_boxes(routes, ids.expand(-1, 2), torch.zeros(2, 2), age, lag)
   torch.testing.assert_close(boxes[:, :, 0], boxes[:, :, 1])
+  torch.testing.assert_close(boxes[..., 2], torch.full_like(boxes[..., 2], 0.89))
+  size = torch.tensor([0.50, 0.56, 1.38])
+  torch.testing.assert_close(boxes[..., 7:], size.expand_as(boxes[..., 7:]))
   torch.testing.assert_close(
     boxes[:, :, :1, :2].squeeze(2), xy[ids, (age[:, None] - lag).clamp_min(0)]
   )
+
+
+def test_indoor_routes_follow_shortest_paths_and_reverse_at_all_endpoints():
+  from supervisualmimic.stage2.patrol import NETWORKS, network_nodes, path_nodes
+
+  routes = Routes("cpu")
+  for network, dims in enumerate(NETWORKS):
+    nodes = torch.tensor(network_nodes(*dims))
+    for start in range(8):
+      for choice in range(14):
+        end = (start + 1 + choice // 2) % 8
+        path = path_nodes(start, choice)
+        assert path[0] == start and path[-1] == end
+        assert all(i >= 8 for i in path[1:-1])
+        assert len(path) == 3 + min(
+          (start // 2 - end // 2) % 4, (end // 2 - start // 2) % 4
+        )
+        points = nodes[path]
+        edges = points.diff(dim=0)
+        assert ((edges == 0).sum(1) == 1).all()
+        distances = edges.abs().sum(1)
+        phases = torch.cat((torch.zeros(1), distances.cumsum(0)))
+        route = torch.tensor(network + 2 * start + 16 * choice)
+        xy, _ = routes.pose(route, phases)
+        torch.testing.assert_close(xy, points)
+        length = routes.length[routes.trips(route)[0]]
+        xy, yaw = routes.pose(route, length + torch.tensor([-0.01, 0.0, 0.01]))
+        torch.testing.assert_close(xy[0], xy[2])
+        torch.testing.assert_close(xy[1], nodes[end])
+        assert (yaw[0] - yaw[1]).cos() < -0.999
+        assert yaw[1] == yaw[2]
 
 
 def test_patrol_hulls_pass_through_one_another_but_stop_main_robot():
@@ -38,8 +135,9 @@ def test_patrol_hulls_pass_through_one_another_but_stop_main_robot():
   m = spec.compile()
   d = mj.MjData(m)
   hulls = {m.geom(name).id for name in HULLS}
-  assert m.nq == 36 and m.nmocap == 2
-  d.mocap_pos[:] = [1.5, 1.5, 0.69]
+  assert m.nq == 36 and m.nmocap == 4
+  np.testing.assert_allclose(d.mocap_pos[:, 2], 0.89)
+  d.mocap_pos[:, :2] = 1.5
   mj.mj_forward(m, d)
   assert not any(hulls.intersection(c.geom) for c in d.contact)
   for name in HULLS:
@@ -52,7 +150,12 @@ def test_patrol_hulls_pass_through_one_another_but_stop_main_robot():
       and "ankle_roll" in m.mesh(m.geom_dataid[i]).name
     ]
     assert len(feet) == 2
-    assert all(0 < d.geom_xpos[i, 2] < 0.12 for i in feet)
+    for i in feet:
+      mesh = m.mesh(m.geom_dataid[i])
+      start = mesh.vertadr[0]
+      vertices = m.mesh_vert[start : start + mesh.vertnum[0]]
+      z = vertices @ d.geom_xmat[i].reshape(3, 3)[2] + d.geom_xpos[i, 2]
+      assert z.min() == pytest.approx(0.20, abs=1e-4)
   d.qpos[:2] = 1.5
   mj.mj_forward(m, d)
   assert {g for c in d.contact for g in c.geom if g in hulls} == hulls
@@ -77,6 +180,13 @@ def test_vision_command_is_independent_of_patrol_and_depth_is_not():
   orig = t.command.clone()
   goal = t.nav.state.final_goal.clone()
   dyn = p.scene_boxes()
+  assert dyn.shape == (1, 4, 10)
+  assert t.patrol.stride == pytest.approx(1.2 * 0.02)
+  expected = t.patrol.routes.boxes(t.patrol.route, t.patrol.phase + 1.2 * 0.02)
+  torch.testing.assert_close(p.scene_boxes(1), expected)
+  assert p.model.nmocap == 4
+  assert all(p.model.geom(f"patrol_{i}_hull").id in p.furniture for i in range(1, 5))
+  np.testing.assert_allclose(p.data.mocap_pos, dyn[0, :, :3])
   p.noisy = False
   a = p.observe()
   q = torch.tensor(p.data.qpos[None], dtype=torch.float32)
@@ -154,7 +264,7 @@ def test_prepare_can_cancel_before_regular_match_but_flight_and_recovery_cannot(
   from supervisualmimic.stage2.teacher import DodgeTeacher, State
   from supervisualmimic.teacher.controller import align
 
-  t = DodgeTeacher(3)
+  t = DodgeTeacher(3, patrol_count=2)
   t.reset()
   m = t.matcher
   clip = int((m.takeoff > 0).nonzero()[0, 0])
@@ -170,7 +280,13 @@ def test_prepare_can_cancel_before_regular_match_but_flight_and_recovery_cannot(
   t.last_pose[:] = t.pose
   assert t.state.tolist() == [State.PREPARE, State.AIRBORNE, State.RECOVERY]
   t.step()
-  assert t.state.tolist() == [State.NORMAL, State.AIRBORNE, State.RECOVERY]
+  # Cancelling may now enter a grounded turn, which shares AIRBORNE.
+  assert t.kind[0] != 2
+  assert t.state[0] == (
+    State.AIRBORNE if m.turn_clip[t.db.clip[t.frame[0]]] else State.NORMAL
+  )
+  assert t.state[1:].tolist() == [State.AIRBORNE, State.RECOVERY]
+  assert not m.takeoffs.any()
   assert m.cancelled.tolist() == [1, 0, 0]
   current = t.frame.clone()
   t._match(t.ids, t.pose, t.db.dq[current], torch.zeros(3, 2), None)
@@ -184,22 +300,32 @@ def test_prepare_can_cancel_before_regular_match_but_flight_and_recovery_cannot(
   not (paths.data_dir() / "dodge_new/train/leap").is_dir(),
   reason="requires local clips",
 )
-def test_settled_wait_and_pivot_resume():
-  """Reproduce the patrol crossing at the start of the row 17 recording."""
-  from supervisualmimic.stage2.teacher import DodgeTeacher
+def test_settled_wait_and_pivot_resume(monkeypatch):
+  """Exercise a crossing, settled wait and subsequent pivot on the indoor network."""
+  from supervisualmimic.stage2.teacher import DodgeTeacher, State
   from supervisualmimic.terrain.command import heading_of
 
-  t = DodgeTeacher(64, seed=42)
+  t = DodgeTeacher(64, seed=42, patrol_count=2)
+  row = 55
+  reset = t.patrol.reset
+
+  def crossing(ids, robot):
+    reset(ids, robot)
+    # Replay the original mid-route crossing independently of spawn sampling.
+    t.patrol.route[row] = torch.tensor([79999607184390380, 113890551144976790])
+    t.patrol.origin[row] = torch.tensor([1.6920899, 6.7192254])
+
+  monkeypatch.setattr(t.patrol, "reset", crossing)
   t.reset()
   m = t.matcher
   assert m.quiet[m.rest].all()
-  row = 17
   ids = torch.tensor([row])
   stationary = []
-  for tick in range(1, 151):
+  for tick in range(1, 103):
     t.step(ids=ids)
-    if 90 <= tick < 120:
+    if 42 <= tick < 72:
       assert m.waiting[row] and t.db.support[t.frame[row]].all()
+      assert t.state[row] == State.NORMAL
       stationary.append(t.pose[row].clone())
   q = torch.stack(stationary)
   legs = q[:, 7:19]
@@ -222,10 +348,113 @@ def test_patrol_observation_yaw_relative_speed_and_unclipped_range():
   xy, _ = routes.pose(route, phase)
   torch.testing.assert_close(obs[0, :, :2], (xy[0] - root[0, :2]) / 3)
   assert obs[0, 1, 0] > 1
-  torch.testing.assert_close(obs[0, :, 2:], torch.tensor([[0.5, -1.0]]).expand(2, 2))
+  torch.testing.assert_close(obs[0, :, 2:], torch.tensor([[-0.5, -1.0]]).expand(2, 2))
   torch.testing.assert_close(
     obs[1], obs[0, :, [1, 0, 3, 2]] * torch.tensor([1, -1, 1, -1])
   )
+
+
+def test_welsch_latent_bc_value_and_gradient():
+  from tensordict import TensorDict
+
+  from supervisualmimic.models import MultiEncoderAE
+  from supervisualmimic.tasks.task_spec import TaskSpec
+
+  specs = [
+    TaskSpec(name, 2, None, normalize_goal=False) for name in ("motion", "vision")
+  ]
+  actor = MultiEncoderAE(
+    2, 1, specs, {"motion": 0.5, "vision": 0.5}, 2, (), 0.35, 1, latent_bc_sigma=0.4
+  )
+  with torch.no_grad():
+    for encoder in actor.encoders.values():
+      encoder[0].weight.copy_(torch.eye(2))
+      encoder[0].bias.zero_()
+  z = torch.tensor([[0.0, 0.0], [0.2, 0.6], [0.99, 0.99]])
+  goal = torch.cat((torch.zeros_like(z), z.atanh()))
+  obs = TensorDict(
+    {"goal_motion": -goal, "goal_vision": goal, "history": torch.zeros(6, 1, 2)},
+    batch_size=[6],
+  )
+  actor(obs)
+  loss = actor.auxiliary_loss()
+  attenuation = torch.exp(-(2 * z).square().mean(-1) / 0.32)
+  torch.testing.assert_close(loss[:3], torch.zeros(3))
+  torch.testing.assert_close(loss[3:], 0.112 * (1 - attenuation))
+  loss.sum().backward()
+  expected = 0.35 * attenuation[:, None] * (2 * z) * (1 - z.square())
+  torch.testing.assert_close(actor.encoders["vision"][0].bias.grad, expected.sum(0))
+  assert all(p.grad is None for p in actor.encoders["motion"].parameters())
+  assert all(p.grad is None for p in actor.decoder.parameters())
+
+
+@pytest.mark.parametrize("latent_weight", [0.0, 0.35])
+def test_vision_action_bc_matches_same_state_and_isolates_gradients(latent_weight):
+  from tensordict import TensorDict
+
+  from supervisualmimic.models import MultiEncoderAE, SpatioTemporalDepthEncoder
+  from supervisualmimic.tasks.task_spec import TaskSpec
+
+  specs = [
+    TaskSpec("motion", 5, None),
+    TaskSpec(
+      "vision",
+      194,
+      None,
+      normalize_goal=False,
+      build_encoder=lambda obs, hist, dims, latent: SpatioTemporalDepthEncoder(
+        (8, 8), 2, obs, hist, dims, latent, 8, 1, 3
+      ),
+    ),
+  ]
+  actor = MultiEncoderAE(
+    3,
+    29,
+    specs,
+    {"motion": 0.5, "vision": 0.5},
+    4,
+    (16,),
+    latent_weight,
+    2,
+    latent_bc_sigma=0.4,
+    action_bc_weight=0.25,
+  )
+  obs = TensorDict(
+    {
+      "history": torch.randn(6, 2, 3, requires_grad=True),
+      "goal_motion": torch.randn(6, 5, requires_grad=True),
+      "goal_vision": torch.randn(6, 194, requires_grad=True),
+    },
+    batch_size=[6],
+  )
+  calls = []
+  hook = actor.decoder.register_forward_hook(lambda *args: calls.append(1))
+  with torch.inference_mode():
+    collected = actor(obs)
+    assert actor.training and not actor.auxiliary_loss().any()
+  hook.remove()
+  assert len(calls) == 1
+  actions = actor(obs)
+  torch.testing.assert_close(collected, actions)
+  loss = actor.auxiliary_loss()
+  with torch.no_grad():
+    h = actor.obs_normalizer(obs["history"][3:])
+    goal = actor.goal_normalizers["motion"](obs["goal_motion"][3:])
+    anchor = actor.encoders["motion"](goal).tanh()
+    z = actor.encoders["vision"](obs["goal_vision"][3:], h).tanh()
+    target = actor.decoder(torch.cat((anchor, h.flatten(1)), 1))
+    mse = (actions[3:] - target).square().mean(1)
+    welsch = 0.32 * (1 - torch.exp(-(z - anchor).square().mean(1) / 0.32))
+  torch.testing.assert_close(loss[3:], latent_weight * welsch + 0.25 * mse)
+  assert not loss[:3].any()
+  assert set(actor.auxiliary_stats()) == {"bc_loss"}
+  loss.sum().backward()
+  assert actor.encoders["vision"].stem[0].weight.grad.abs().sum() > 0
+  assert all(p.grad is None for p in actor.encoders["motion"].parameters())
+  assert all(p.grad is None for p in actor.decoder.parameters())
+  assert all(v.grad is None for v in obs.values())
+  actions.square().mean().backward()
+  assert actor.decoder[0].weight.grad.abs().sum() > 0
 
 
 def test_stage2_spatiotemporal_features_and_gradients():
@@ -306,7 +535,9 @@ def test_patrol_task_allocation(joint):
     configure(env, cfg, joint=False)
   assert cfg.tasks.vision.enabled == joint
   assert cfg.slot_mix == ({"motion": 0.5, "vision": 0.5} if joint else {"motion": 1.0})
-  assert cfg.latent_bc_weight == (0.5 if joint else 0.0)
+  assert cfg.latent_bc_weight == (0.35 if joint else 0.0)
+  assert cfg.latent_bc_sigma == (0.4 if joint else None)
+  assert cfg.action_bc_weight == (0.25 if joint else 0.0)
   if joint:
     assert cfg.tasks.vision.camera.frame_offsets == (0, 5, 10)
     assert cfg.history_length == 10
@@ -401,7 +632,8 @@ def test_patrol_noise_rows_and_replay():
   )
 
 
-def test_patrol_vision_start_quotas():
+@pytest.mark.parametrize("motion_only,groups", [(False, 4), (True, 2)])
+def test_patrol_uniform_starts_within_noise_groups(motion_only, groups):
   from tensordict import TensorDict
 
   from supervisualmimic.replay_buffer import FieldSpec
@@ -409,20 +641,17 @@ def test_patrol_vision_start_quotas():
 
   schema = {k: FieldSpec(1) for k in ("actor_obs", "state", "teacher_command")}
   schema.update({k: FieldSpec(dtype=torch.bool) for k in ("terminated", "truncated")})
-  schema["teacher_kind"] = FieldSpec(dtype=torch.uint8)
   replay = PatrolReplay(schema=schema, num_envs=8, buffer_size=6)
   rows = torch.arange(8).float()[:, None]
   end = torch.zeros(8, dtype=torch.bool)
-
-  def record(kinds):
+  for step in range(8):
     replay.store_reference(torch.zeros_like(replay.windows[:, 0]))
     replay.insert(
       TensorDict(
         dict(
           actor_obs=rows,
           state=rows,
-          teacher_command=rows,
-          teacher_kind=torch.tensor([0] * 4 + kinds, dtype=torch.uint8),
+          teacher_command=torch.full_like(rows, step),
           terminated=end,
           truncated=end,
         ),
@@ -430,32 +659,18 @@ def test_patrol_vision_start_quotas():
       )
     )
 
-  def sample(size=1024):
-    batch = replay.starts(2, size, 2, split_noise=True)
-    assert torch.equal(
-      batch["state"][:, 0].long() // 2, torch.arange(4).repeat_interleave(size // 4)
-    )
-    return batch["teacher_kind"].view(4, -1)[2:].long()
-
-  # Two recent slots cannot start a rollout. Each group lacks one kind.
-  record([0, 1, 0, 2])
-  record([2, 2, 1, 1])
-  record([1, 2, 1, 2])
-  noisy, clean = sample()
-  assert noisy.bincount(minlength=3).tolist() == [128, 128, 0]
-  assert clean.bincount(minlength=3).tolist() == [128, 0, 128]
-  for _ in range(4):
-    record([0] * 4)
-    for group in sample():
-      assert group.bincount().tolist() == [128, 51, 77]
-    assert sample(12).count_nonzero() == 3
-  for _ in range(2):
-    record([0] * 4)
-  assert sample().count_nonzero() == 0
-  motion = replay.starts(2, 128, 2, split_noise=True, motion_only=True)
+  # After wraparound, steps 2..7 remain. A two-step horizon allows starts 2..5.
+  with torch.random.fork_rng(devices=[]):
+    torch.manual_seed(42)
+    batch = replay.starts(2, 4096, 2, split_noise=True, motion_only=motion_only)
+  row = batch["state"][:, 0].long()
+  start = batch["commands"][:, 0, 0].long()
   assert torch.equal(
-    motion["state"][:, 0].long() // 4, torch.arange(2).repeat_interleave(64)
+    row // (8 // groups), torch.arange(groups).repeat_interleave(4096 // groups)
   )
+  assert ((start >= 2) & (start <= 5)).all()
+  counts = (row * 4 + start - 2).bincount(minlength=32)
+  assert ((counts - 128).abs() < 55).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires MuJoCo Warp")
@@ -481,6 +696,15 @@ def test_patrol_clean_physics_and_history(monkeypatch):
     env = wrapper.unwrapped
     runner = PatrolTrainer(wrapper, cfg, MAIN_TASK, "classroom-stage2-patrol", "cuda:0")
     wrapper.reset()
+    p = runner.motion_cmd.teacher.patrol
+    assert ((p.route >= 0).sum(1) == 2).nonzero().flatten().tolist() == [
+      1,
+      4,
+      8,
+      11,
+      14,
+    ]
+    torch.testing.assert_close(env.sim.data.mocap_pos[:], p.boxes()[..., :3])
     mask = noise_rows(16, True, "cuda:0")
     model = env.sim.model
     nominal = env.sim.mj_model
@@ -540,3 +764,102 @@ def test_patrol_clean_physics_and_history(monkeypatch):
         world.step(torch.zeros(8, 29, device="cuda:0"))
   finally:
     wrapper.close()
+
+
+def test_body_clearance_accounts_for_facing_and_patrol_ground_gap():
+  from supervisualmimic.stage2.clearance import box_risk
+
+  # Identical root at y=0.5. Only the broadside shoulder clips the box.
+  points = torch.tensor(
+    [
+      [[0.0, 0.26, 1.1], [0.0, 0.74, 1.1]],
+      [[-0.24, 0.5, 1.1], [0.24, 0.5, 1.1]],
+      [[0.0, 0.0, 0.10], [0.0, 0.0, 0.10]],
+      [[0.0, 0.0, 1.7], [0.0, 0.0, 1.7]],
+    ]
+  )
+  gap, area = box_risk(points, torch.tensor([0.04, 0.04]))
+  torch.testing.assert_close(gap, torch.tensor([-0.06, 0.18, 0.06, 0.08]))
+  assert 0 < area[0] < 0.15 and not area[1:].any()
+
+
+def test_turn_tiers_and_least_overlap_fallback():
+  from supervisualmimic.stage2.clearance import BUFFER
+  from supervisualmimic.stage2.teacher import State, select_candidate, turn_priority
+
+  assert len(State) == 4
+  gap = -BUFFER - torch.tensor([0.01, 0.04, 0.11, 0.01, 0.04])
+  area = torch.tensor([0.05, 0.12, 0.13, 0.42, 0.12])
+  urgent = torch.tensor([False, False, False, False, True])
+  assert turn_priority(gap, area, urgent).tolist() == [1, 2, 3, 3, 3]
+  score = torch.zeros(1, 2)
+  choice = select_candidate(
+    score,
+    torch.tensor([[2, 3]]),
+    torch.ones_like(score, dtype=torch.bool),
+    score,
+    -torch.ones_like(score),
+    score,
+    torch.tensor([[0.6, 0.1]]),
+  )
+  assert choice.item() == 1
+
+
+def test_turn_sweep_and_second_patrol_are_checked():
+  from supervisualmimic.stage2.clearance import BodyClearance
+  from supervisualmimic.stage2.teacher import GAMMA
+
+  # Only the middle frame intersects, and only with patrol 2 rotated by 90°.
+  body = BodyClearance.__new__(BodyClearance)
+  body.offsets = torch.tensor([[[0.0, 0.0, 1.0]], [[0.32, 0.0, 1.0]]])
+  body.radii = torch.tensor([0.04])
+  body.extent = torch.tensor([0.04, 0.36])
+  frames = torch.tensor([[[0, 1, 0]]])
+  root = torch.zeros(1, 1, 3, 2)
+  patrol = torch.tensor([[[[4.0, 0.0], [0.63, 0.0]]]]).expand(1, 3, 2, 2)
+  yaw = torch.zeros(1, 3, 2)
+  yaw[..., 1] = torch.pi / 2
+  inputs = (root, frames, torch.zeros(1, 1), body.offsets[None, :1], torch.zeros(1))
+  residual, gap, area, hit = body.evaluate(*inputs, patrol, yaw, GAMMA)
+  assert hit.item() == 1 and residual.item() < 0 and area.item() > 0
+  assert gap.item() < 0
+  assert body.evaluate(*inputs, patrol, yaw * 0, GAMMA)[3].item() == 3
+
+
+@pytest.mark.skipif(
+  not (paths.data_dir() / "dodge_new/train/leap").is_dir(),
+  reason="requires local clips",
+)
+def test_grazing_pass_turns_and_head_on_conflict_displaces(monkeypatch):
+  from supervisualmimic.stage2.teacher import DodgeTeacher, State
+  from supervisualmimic.teacher.controller import align
+
+  t = DodgeTeacher(2, patrol_count=2)
+  t.reset()
+  m, db = t.matcher, t.db
+  t.start[:] = db.valid[m.rest]
+  root = t.pose.clone()
+  root[:, :2] = 1.5
+  root[:, 3:7] = torch.tensor([1.0, 0.0, 0.0, 0.0])
+  t.plan[:] = align(db, t.start, root)
+  t.last_pose[:] = t.pose
+  t.nav.state.waypoint[:] = torch.tensor([3.7, 1.5])
+  t.nav.state.final_goal[:] = t.nav.state.waypoint
+  t.nav.state.command[:] = torch.tensor([0.0, 0.8])
+  t.patrol.origin.zero_()
+  t.patrol.route[:, 0] = torch.arange(2)
+
+  def passing(route, phase):
+    xy = phase.new_zeros((*phase.shape, 2))
+    xy[..., 0] = 2.9 - phase
+    xy[:, :, 0, 1] = torch.tensor([2.065, 1.5])[route[:, :, 0]]
+    xy[:, :, 1, 1] = 4
+    return xy, torch.full_like(phase, torch.pi)
+
+  monkeypatch.setattr(t.patrol.routes, "pose", passing)
+  t._match(t.ids, t.pose, db.dq[t.frame], torch.zeros(2, 2), None)
+  assert t.state[0] == State.AIRBORNE and t.kind[0] == 0 and m.tier[0] == 1
+  assert t.kind[1] in (1, 2) and m.tier[1] >= 2
+  assert not m.unsafe.any()
+  t.step()
+  assert not m.takeoffs[0] and not m.cooldown[0]

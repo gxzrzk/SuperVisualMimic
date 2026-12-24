@@ -7,6 +7,7 @@ import torch
 from mjlab.managers.termination_manager import TerminationTermCfg
 
 from supervisualmimic import paths
+from supervisualmimic.safe import config as safety
 from supervisualmimic.stage1 import environment as base
 from supervisualmimic.tasks.action_delay import (
   DelayedJointPositionAction,
@@ -91,6 +92,13 @@ def noisy_startup(func, joint):
 
 
 def configure(env, cfg, *, terrain_probes=False, joint=True):
+  cfg.future_patrol_weight = (
+    safety.vision_future_patrol_weight
+    if joint and safety.vision_future_patrol_enabled
+    else 0.0
+  )
+  cfg.imagination_replan = True
+  cfg.accelerate_imagination = True
   for name in ("base_com", "foot_friction", "encoder_bias"):
     event = env.events[name]
     event.func = noisy_startup(event.func, joint)
@@ -101,7 +109,9 @@ def configure(env, cfg, *, terrain_probes=False, joint=True):
       cfg.tasks,
       vision=replace(vision, camera=camera, spatiotemporal=True, feature_dim=256),
     )
-    cfg.latent_bc_weight = 0.5
+    cfg.latent_bc_weight = 0.35
+    cfg.latent_bc_sigma = 0.4
+    cfg.action_bc_weight = 0.25
   else:
     cfg.tasks = replace(cfg.tasks, vision=replace(cfg.tasks.vision, enabled=False))
     cfg.latent_bc_weight = 0.0

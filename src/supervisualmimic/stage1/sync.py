@@ -1,12 +1,56 @@
-"""Retry an offline Stage 1 upload after the training process has closed its run."""
+"""Upload Stage 1 and Stage 2 W&B records during or after an online fallback."""
 
 import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-import wandb
+
+def _command():
+  # The legacy Python sync client can report success after a failed run upsert.
+  return [str(Path(sys.executable).with_name("wandb")), "beta", "sync"]
+
+
+class LiveSync:
+  """Follow one offline journal without blocking policy updates."""
+
+  def __init__(self, directory, offline):
+    self.directory = directory
+    self.offline = offline
+    self.process = None
+    self.retry_at = 0.0
+
+  def poll(self):
+    if self.process is not None and self.process.poll() is None:
+      return
+    if time.monotonic() < self.retry_at:
+      return
+    self.retry_at = time.monotonic() + 60
+    log = self.directory / "wandb-sync.log"
+    try:
+      with log.open("a") as output:
+        self.process = subprocess.Popen(
+          [*_command(), "--live", str(self.offline)],
+          stdout=output,
+          stderr=subprocess.STDOUT,
+        )
+      print(f"[INFO] W&B live sync started. See {log}")
+    except OSError as exc:
+      print(f"[WARNING] W&B live sync unavailable ({exc}). Will retry.")
+
+  def finish(self):
+    # Called after wandb.finish() has written the final record. Never run
+    # two uploaders against the same journal concurrently.
+    if self.process is not None:
+      try:
+        if self.process.wait(timeout=60) == 0:
+          return
+      except subprocess.TimeoutExpired:
+        self.process.kill()
+        self.process.wait()
+    sync(self.directory)
 
 
 def sync(directory: Path) -> bool:
@@ -20,14 +64,12 @@ def sync(directory: Path) -> bool:
   if (offline / f"run-{info['id']}.wandb.synced").exists():
     return True
   try:
-    if not wandb.Api(timeout=10).viewer:
-      return False
     subprocess.run(
-      [str(Path(sys.executable).with_name("wandb")), "sync", str(offline)],
+      [*_command(), "--skip-synced", str(offline)],
       check=True,
       timeout=300,
     )
-  except (wandb.Error, subprocess.SubprocessError, OSError) as exc:
+  except (subprocess.SubprocessError, OSError) as exc:
     print(f"[WARNING] Sync failed ({type(exc).__name__}). Retained {offline}.")
     return False
   return True

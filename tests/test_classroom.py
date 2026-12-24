@@ -25,9 +25,9 @@ def test_static_xml(tmp_path):
     desk = model.geom(f"classroom_desk_{i:02d}")
     chair = model.geom(f"classroom_chair_{i:02d}")
     np.testing.assert_allclose(desk.pos, [x, y - 0.4, 0.38])
-    np.testing.assert_allclose(chair.pos, [x, y + 0.55, 0.45])
+    np.testing.assert_allclose(chair.pos, [x, y + 0.55, 0.41])
     np.testing.assert_allclose(desk.size * 2, [1.2, 0.8, 0.76])
-    np.testing.assert_allclose(chair.size * 2, [0.5, 0.5, 0.9])
+    np.testing.assert_allclose(chair.size * 2, [0.5, 0.5, 0.82])
   for a, b in combinations(range(1, 19), 2):
     distance = np.abs(model.geom_pos[a] - model.geom_pos[b])
     assert np.any(distance > model.geom_size[a] + model.geom_size[b])

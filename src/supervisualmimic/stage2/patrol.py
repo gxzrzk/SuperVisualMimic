@@ -1,4 +1,4 @@
-"""Independent LP-NavOA loops. Phase is distance along a closed curve in metres."""
+"""Indoor patrols starting on distinct sides of the room. Phase is distance along an itinerary in metres."""
 
 import numpy as np
 import torch
@@ -6,68 +6,125 @@ import torch
 from supervisualmimic.teacher.database import DT
 from supervisualmimic.terrain.command import heading_of
 
-PATROL_DIM = 8
 POSITION_SCALE_M = 3.0
 VELOCITY_SCALE_MPS = 3.0
 SPEED = 1.5
 STRIDE = SPEED * DT
 HALF = (0.25, 0.28, 0.69)
-HULLS = ("patrol_1_hull", "patrol_2_hull")
+CENTER_Z = HALF[2] + 0.20  # Both soles and hull bottom clear the floor by 20 cm.
+HULLS = tuple(f"patrol_{i}_hull" for i in range(1, 5))
+# Negative route codes travel with each replay row, even after shuffling.
+INACTIVE_ROUTE = -1
+PARK_XY = 50.0
 
 
-def loop(x, y):
-  return (
-    (-x, -y),
-    (4.16, -y),
-    (4.16, y),
-    (-4.16, y),
-    (-4.16, -y),
-    (-x, -y),
-    (-x, 4.37),
-    (x, 4.37),
-    (x, -4.37),
-    (-x, -4.37),
+# Store a whole episode in one replay int64 per patrol. Each base-14 digit
+# selects one of seven other endpoints and breaks shortest-path ties.
+NETWORKS = ((2.04, 1.28), (1.16, 1.92))
+# Zero-based endpoint pairs in network_nodes, ordered east, south, north, west.
+EDGE_ENDPOINTS = ((0, 3), (1, 6), (2, 5), (4, 7))
+TRIPS = 14
+ROUTE_COUNT = 2 * 8 * 14**TRIPS
+
+
+def patrol_box_velocity(boxes):
+  """Use the outgoing segment heading, including at instantaneous turns."""
+  w, z = boxes[..., 3], boxes[..., 6]
+  return SPEED * torch.stack(
+    (w.square() - z.square(), 2 * w * z, torch.zeros_like(w)), -1
   )
 
 
-ROUTES = (loop(2.04, 1.28), loop(1.16, 1.92))
+def network_nodes(x, y):
+  # Endpoints 1..8 and internal junctions 9..12 in the approved preview.
+  a, b = 4.16, 4.37
+  return (
+    (a, -y),
+    (x, -b),
+    (x, b),
+    (a, y),
+    (-a, y),
+    (-x, b),
+    (-x, -b),
+    (-a, -y),
+    (x, -y),
+    (x, y),
+    (-x, y),
+    (-x, -y),
+  )
 
 
-def sample_loop(vertices, count=32768):
-  # Same 30 cm quadratic corners as the source. Resample by arc length
-  # once, interpolating unit tangents instead of angles at the pi wrap.
-  v = np.asarray(vertices)
-  outgoing = np.sign(np.roll(v, -1, axis=0) - v)
-  incoming = np.roll(outgoing, 1, axis=0)
-  t = np.linspace(0, 1, 101)[None, :, None]
-  a, b = incoming[:, None], outgoing[:, None]
-  p = v[:, None] + 0.30 * (t**2 * b - (1 - t) ** 2 * a)
-  direction = (1 - t) * a + t * b
-  direction /= np.linalg.norm(direction, axis=-1, keepdims=True)
-  curve = np.concatenate((p, direction), -1).reshape(-1, 4)
-  curve = np.vstack((curve, curve[:1]))
-  s = np.r_[0, np.linalg.norm(np.diff(curve[:, :2], axis=0), axis=-1).cumsum()]
-  grid = np.linspace(0, s[-1], count + 1)
-  return s[-1], np.stack([np.interp(grid, s, c) for c in curve.T], -1)
+def path_nodes(start, choice):
+  """Zero-based indices. Opposite junctions have two equal-length paths."""
+  end = (start + 1 + choice // 2) % 8
+  src, dst = start // 2, end // 2
+  delta = (dst - src) % 4
+  path = [start, 8 + src]
+  if delta == 2:
+    path.append(8 + (src + (1 if choice % 2 == 0 else -1)) % 4)
+  if delta:
+    path.append(8 + dst)
+  return [*path, end]
 
 
 class Routes:
-  def __init__(self, device):
-    lengths, tables = zip(*(sample_loop(r) for r in ROUTES), strict=True)
-    self.length = torch.tensor(lengths, device=device, dtype=torch.float32)
-    self.table = torch.tensor(np.stack(tables), device=device, dtype=torch.float32)
+  def __init__(self, device, *, speed=SPEED):
+    self.speed = speed
+    # Precompute the four or fewer straight segments of every possible trip.
+    paths = [path_nodes(i, j) for i in range(8) for j in range(14)]
+    indices = [path + [path[-1]] * (5 - len(path)) for path in paths]
+    nodes = np.array([network_nodes(*xy) for xy in NETWORKS])
+    points = nodes[:, indices].reshape(-1, 5, 2)
+    delta = np.diff(points, axis=1)
+    distance = np.abs(delta).sum(-1)
+    ends = distance.cumsum(1)
+    starts = ends - distance
+    # The last real segment also owns its endpoint at the mirror boundary.
+    ends[ends >= ends[:, -1:]] = np.inf
+    self.length = torch.tensor(distance.sum(1), device=device, dtype=torch.float32)
+    self.ends = torch.tensor(ends[:, :3], device=device, dtype=torch.float32)
+    self.segments = torch.tensor(
+      np.concatenate((points[:, :-1], np.sign(delta), starts[..., None]), axis=-1),
+      device=device,
+      dtype=torch.float32,
+    )
+    self.divisors = torch.tensor([16 * 14**i for i in range(TRIPS)], device=device)
+
+  def trips(self, route):
+    # The low bit is A/B, the next three bits encode the initial endpoint.
+    choice = (route[..., None] // self.divisors) % 14
+    offset = choice // 2 + 1
+    start = ((route[..., None] // 2) + offset.cumsum(-1) - offset) % 8
+    return ((route[..., None] % 2) * 8 + start) * 14 + choice
 
   def pose(self, route, phase):
-    n = self.table.size(1) - 1
-    u = (phase / self.length[route]).remainder(1) * n
-    i = u.long().clamp_max(n - 1)
-    p = torch.lerp(self.table[route, i], self.table[route, i + 1], (u - i)[..., None])
-    return p[..., :2], torch.atan2(p[..., 3], p[..., 2])
+    # Decode once per patrol, broadcasting over all requested history/future
+    # timestamps. Endpoints reverse immediately, without interpolating yaw.
+    trips = self.trips(route)
+    ends = self.length[trips].cumsum(-1)
+    # Even the shortest itinerary exceeds the episode plus spawn offset and
+    # forecast. Mirror at the far end for longer standalone playback.
+    total = ends[..., -1]
+    u = phase.remainder(2 * total)
+    reverse = u >= total
+    u = torch.where(reverse, 2 * total - u, u)
+    i = (u[..., None] >= ends).sum(-1, keepdim=True).clamp_max(TRIPS - 1)
+    trip = trips.expand(*u.shape, TRIPS).gather(-1, i).squeeze(-1)
+    before = torch.nn.functional.pad(ends[..., :-1], (1, 0))
+    local = u - before.expand(*u.shape, TRIPS).gather(-1, i).squeeze(-1)
+    segment = (local[..., None] >= self.ends[trip]).sum(-1)
+    start, direction, offset = self.segments[trip, segment].split((2, 2, 1), -1)
+    xy = start + (local[..., None] - offset) * direction
+    direction = torch.where(reverse[..., None], -direction, direction)
+    # Park unused mocap bodies beyond the room, depth range and safety queries.
+    # Resolve here so live physics, forecasts and lagged replay see the same scene.
+    xy = xy.masked_fill((route == INACTIVE_ROUTE)[..., None], PARK_XY)
+    return xy, torch.atan2(direction[..., 1], direction[..., 0])
 
   def observation(self, route, phase, root, velocity_xy):
     """Current [dx, dy, dvx, dvy] per ID in the robot's yaw frame, unclipped."""
     xy, yaw = self.pose(route, phase)
-    velocity = SPEED * torch.stack((yaw.cos(), yaw.sin()), -1)
+    velocity = self.speed * torch.stack((yaw.cos(), yaw.sin()), -1)
     delta = (xy - root[:, None, :2]) / POSITION_SCALE_M
     relative = (velocity - velocity_xy[:, None, :2]) / VELOCITY_SCALE_MPS
     heading = heading_of(root[:, 3:7])
@@ -87,7 +144,7 @@ class Routes:
         xy,
         torch.stack(
           (
-            z + HALF[2],
+            z + CENTER_Z,
             (yaw / 2).cos(),
             z,
             z,
@@ -102,29 +159,54 @@ class Routes:
 
 
 class Patrol:
-  def __init__(self, n, device, seed):
-    self.routes = Routes(device)
+  def __init__(self, n, device, seed, *, count=None, speed=SPEED):
+    self.mixed = count is None
+    if self.mixed:
+      count = len(HULLS)
+    if not 1 <= count <= len(EDGE_ENDPOINTS):
+      raise ValueError("Distinct patrol starts require one to four patrols")
+    self.routes = Routes(device, speed=speed)
+    # The low four route bits encode endpoint and network. Each side has
+    # four candidates, including both networks at each endpoint index.
+    codes = [[2 * i + net for i in pair for net in range(2)] for pair in EDGE_ENDPOINTS]
+    self.spawn_codes = torch.tensor(codes, device=device)
+    nodes = torch.tensor([network_nodes(*xy) for xy in NETWORKS], device=device)
+    self.spawn_xy = nodes[self.spawn_codes % 2, self.spawn_codes // 2]
+    self.stride = speed * DT
     self.generator = torch.Generator(device=device).manual_seed(seed + 1001)
-    self.route = torch.zeros(n, 2, device=device, dtype=torch.long)
-    self.origin = torch.zeros(n, 2, device=device)
+    self.route = torch.zeros(n, count, device=device, dtype=torch.long)
+    self.origin = torch.zeros(n, count, device=device)
     self.age = torch.zeros(n, device=device, dtype=torch.long)
 
   @property
   def phase(self):
-    return self.origin + self.age[:, None] * STRIDE
+    return self.origin + self.age[:, None] * self.stride
 
   def reset(self, ids, robot):
     device = ids.device
-    route = torch.randint(2, (len(ids), 2), device=device, generator=self.generator)
-    phase = (
-      torch.rand(route.shape, device=device, generator=self.generator)
-      * self.routes.length[route]
+    count = self.route.shape[1]
+    sides = torch.rand(
+      len(ids), len(EDGE_ENDPOINTS), device=device, generator=self.generator
+    ).argsort(dim=1)[:, :count]
+    # Each side has safe alternatives even if the main robot is at an endpoint.
+    distance = (self.spawn_xy[sides] - robot[:, None, None, :]).norm(dim=-1)
+    scores = torch.rand(distance.shape, device=device, generator=self.generator)
+    choice = scores.masked_fill(distance < 1.2, -1).argmax(dim=-1)
+    start = self.spawn_codes[sides, choice]
+    # Only the spawn is coordinated. Each destination is uniform among the other seven.
+    itinerary = torch.randint(
+      ROUTE_COUNT // 16, start.shape, device=device, generator=self.generator
     )
-    # A nearby start is moved along its own lane only. Never compare patrols.
-    for _ in range(2):
-      near = (self.routes.pose(route, phase)[0] - robot[:, None]).norm(dim=-1) < 1.2
-      phase = phase + near * 3.5
-    self.route[ids], self.origin[ids], self.age[ids] = route, phase, 0
+    route = 16 * itinerary + start
+    if self.mixed:
+      # Slots 1, 4 and 8 give round-half-up(0.30 * n) two-patrol worlds
+      # for any prefix of n environments, independent of reset order.
+      slot = ids % 10
+      two = (slot == 1) | (slot == 4) | (slot == 8)
+      route[:, 2:].masked_fill_(two[:, None], INACTIVE_ROUTE)
+    self.route[ids] = route
+    self.origin[ids] = 0
+    self.age[ids] = 0
 
   def boxes(self, offset=0.0):
-    return self.routes.boxes(self.route, self.phase + STRIDE * offset)
+    return self.routes.boxes(self.route, self.phase + self.stride * offset)

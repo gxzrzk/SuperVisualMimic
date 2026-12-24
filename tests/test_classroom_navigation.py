@@ -105,7 +105,9 @@ def test_navigation_through_turns_and_timeout():
   nav = TeacherGoalCommand(64)
   xy, yaw = nav.reset()
   s = nav.state
-  for _ in range(1250):
+  assert nav.max_steps == 750
+  for _ in range(nav.max_steps):
+    assert not s.timed_out.any()
     delta, speed = s.command.unbind(-1)
     yaw += delta.clamp(-0.02, 0.02)
     xy += 0.02 * speed[:, None] * torch.stack((yaw.cos(), yaw.sin()), -1)
