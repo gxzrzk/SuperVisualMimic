@@ -41,7 +41,7 @@ def test_scan_only_completed_models(tmp_path):
   not list((paths.data_dir() / "dodge_new/train/walk").glob("*.npz")),
   reason="requires walk clips",
 )
-def test_pause_repeat_goal_and_timeout():
+def test_pause_repeat_goal_and_unlimited_playback():
   p = Playback()
   initial = p.data.qpos.copy()
   goal = p.nav.state.final_goal.clone()
@@ -70,9 +70,10 @@ def test_pause_repeat_goal_and_timeout():
   torch.testing.assert_close(p.history, p.proprio().repeat(1, 10, 1))
   p.step(policy)
   torch.testing.assert_close(calls[0], calls[1])
-  p.nav.state.steps.fill_(p.nav.max_steps - 1)
+  p.nav.state.steps.fill_(749)
   p.step(policy)
-  assert p.stats["超时"] == 1 and p.steps == 0
+  assert p.steps == 2 and p.nav.state.steps.item() == 750
+  assert not p.nav.state.timed_out.item() and p.nav.state.command.any()
   assert not np.array_equal(p.data.qpos, initial)
   p.data.qpos[0] = 5.1
   p.step(policy)

@@ -176,7 +176,7 @@ class Viewer:
     c = p.stats
     self.counts.content = (
       '<div style="padding:8px 14px;line-height:1.7;background:#202d37;border-radius:8px">'
-      f"<b>回合 {c['episodes']}　到达 {c['goals']}　超时 {c['超时']}</b><br>"
+      f"<b>回合 {c['episodes']}　到达 {c['goals']}</b><br>"
       f"摔倒 {c['摔倒']}　碰撞 {c['碰撞']}　越界 {c['越界']}<br>"
       f"最近事件　{p.last_reason}</div>"
     )

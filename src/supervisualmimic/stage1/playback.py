@@ -120,6 +120,7 @@ class Playback:
     self.noisy = True
     self.teacher = self.teacher_cls(1, device="cpu", seed=seed)
     self.nav = self.teacher.nav
+    self.nav.max_steps = np.inf  # Keep navigation active indefinitely in both viewers.
     self.rng = np.random.default_rng(seed)
     self.paused = False
     self.speed = 1.0
@@ -228,8 +229,6 @@ class Playback:
       reasons.append("越界")
     if d.qpos[2] < 0.45 or d.xmat[1, 8] < 0.65:
       reasons.append("摔倒")
-    if not reasons and self.nav.state.timed_out[0]:
-      reasons.append("超时")
     if reasons:
       self.stats.update(reasons)
       self.last_reason = " / ".join(reasons)

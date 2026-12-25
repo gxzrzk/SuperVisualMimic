@@ -123,9 +123,6 @@ class PatrolPlayback(Playback):
     self.steps += 1
     self.stats["goals"] += int(self.nav.state.goals_reached[0]) - self.episode_goals
     self.episode_goals = int(self.nav.state.goals_reached[0])
-    if self.nav.state.timed_out[0]:
-      self.stats["超时"] += 1
-      self.reset()
 
 
 def load_motion(path):
