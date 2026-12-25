@@ -98,6 +98,7 @@ class JointReplay(ReplayBuffer):
     )
     return rows, age
 
+  failures = None
   sequence_fields = ()
 
   def starts(
@@ -108,6 +109,15 @@ class JointReplay(ReplayBuffer):
     if self.num_envs % groups or batch_size % groups or self.num_transitions <= horizon:
       raise ValueError("Need equal group sizes and horizon+1 recorded steps")
     rows, age = self._start_indices(groups, batch_size, horizon, motion_only)
+
+    def gather(rows, age):
+      return self._gather(history, batch_size, horizon, rows, age)
+
+    if self.failures is not None:
+      return self.failures.starts(rows, age, history, gather)
+    return gather(rows, age)
+
+  def _gather(self, history, batch_size, horizon, rows, age):
     past, pad = self.sample_causal(history, batch_size, env_idx=rows, current_age=age)
     batch = past[:, -1]
     batch["sensor_window"] = past["actor_obs"]

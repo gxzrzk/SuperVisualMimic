@@ -19,6 +19,34 @@ from .scene import add_scene
 from .teacher import DodgeTeacher
 
 
+class TrackingDeviation:
+  """Detect sustained departures from the pre-action plan at 50 Hz."""
+
+  def __init__(self, num_envs, device):
+    self.history = torch.zeros(15, num_envs, dtype=torch.bool, device=device)
+    self.active = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    self.index = 0
+
+  def update(self, window, previous_xy, qpos, elapsed, done):
+    # The final window entry is the next control frame, not the last
+    # strided motion goal. G1's first twelve joints are the two legs.
+    target = window[:, -1]
+    leg_mse = (qpos[:, 7:19] - target[:, 7:19]).square().mean(-1)
+    actual = (qpos[:, :2] - previous_xy) / 0.02
+    reference = (target[:, :2] - window[:, 0, :2]) / 0.02
+    speed_sq = reference.square().sum(-1)
+    slow = (speed_sq > 0.5**2) & ((actual * reference).sum(-1) < 0.25 * speed_sq)
+    bad = (leg_mse > 0.30**2) | ((actual - reference).square().sum(-1) > 0.8**2) | slow
+    # Reset rows may already contain a restored pose and a nonzero timer.
+    self.history.masked_fill_(done[None], False)
+    self.history[self.index] = bad & (elapsed > 25) & ~done
+    self.index = (self.index + 1) % len(self.history)
+    sustained = self.history.sum(0) >= 12
+    event = sustained & ~self.active
+    self.active = sustained
+    return event
+
+
 class PatrolCommand(base.ClassroomCommand):
   teacher_cls = DodgeTeacher
 

@@ -4,6 +4,7 @@ import torch
 
 from supervisualmimic.envs.multi_task_world_model_env import MultiTaskWorldModelEnv
 from supervisualmimic.replay_buffer import FieldSpec
+from supervisualmimic.runners.failure_replay import FailureReplay, failure_kind
 from supervisualmimic.runners.runner import SuperVisualMimicRunner
 from supervisualmimic.terrain.boxes import box_signed_distance
 
@@ -105,6 +106,45 @@ class JointRunner(SuperVisualMimicRunner):
   replay_cls = JointReplay
   compile_imagination = False
 
+  deviation = None
+
+  def setup_failure_replay(self):
+    cfg = self.cfg
+    if not cfg.failure_replay_version:
+      return
+    groups = len(self._sim_slots) * (2 if self.split_noise else 1)
+    self.replay_buffer.failures = FailureReplay(
+      self.replay_buffer,
+      groups,
+      cfg.policy.horizon,
+      cfg.max_iterations,
+      cfg.failure_replay_version,
+      cfg.failure_memory_capacity,
+    )
+
+  def _act_in_sim(self, reading, actions):
+    sampler = self.replay_buffer.failures
+    if sampler is not None and sampler.version >= 3:
+      sampler.approach(reading.aux_state[:, :2])
+    if self.deviation is not None:
+      # _refresh replaces the window during env.step, while qpos mutates in place.
+      window = self.motion_cmd.window
+      env = self.env.unwrapped
+      previous_xy = env.sim.data.qpos[:, :2].clone()
+    result = super()._act_in_sim(reading, actions)
+    if sampler is not None:
+      event = None
+      if self.deviation is not None:
+        event = self.deviation.update(
+          window,
+          previous_xy,
+          env.sim.data.qpos,
+          env.episode_length_buf,
+          self._sim_restarted,
+        )
+      sampler.record(failure_kind(self.env.unwrapped), self._sim_restarted, event)
+    return result
+
   def _init_policy(self):
     super()._init_policy()
     self.wm_env.horizon = self.cfg.policy.horizon
@@ -166,6 +206,9 @@ class JointRunner(SuperVisualMimicRunner):
       "Teacher/switches": c.teacher.switches.float().mean(),
       "Teacher/route_valid": c.teacher.nav.state.route_valid.float().mean(),
     }
+    if self.replay_buffer.failures is not None:
+      stats = self.replay_buffer.failures.stats
+      result.update({f"FailureReplay/{k}": v for k, v in stats.items()})
     for task, bounds in self._sim_slots.items():
       prefix, rows = task.title(), slice(*bounds)
       result[f"{prefix}/tracking_reward"] = c.score[rows].mean()

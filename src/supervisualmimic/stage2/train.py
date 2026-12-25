@@ -14,7 +14,7 @@ from supervisualmimic.stage1.runner import FieldSpec, JointWorld
 from supervisualmimic.stage1.train import Trainer, main
 
 from .depth_history import CollectionDepthHistory, DepthHistory
-from .environment import configure, noise_rows
+from .environment import TrackingDeviation, configure, noise_rows
 from .imagination import CONTEXT_SIZE, ImaginedTeacher, ReplanCfg, teacher_context
 from .patrol import HULLS, STRIDE, patrol_box_velocity
 from .teacher import State
@@ -231,6 +231,11 @@ class PatrolTrainer(Trainer):
       self.collection_history = CollectionDepthHistory(
         self._active_task_specs[-1], self.env.num_envs // 2, self.device
       )
+
+  def setup_failure_replay(self):
+    super().setup_failure_replay()
+    if self.replay_buffer.failures is not None:
+      self.deviation = TrackingDeviation(self.env.num_envs, self.device)
 
   def _seed_sim_history(self):
     super()._seed_sim_history()

@@ -66,6 +66,7 @@ class Trainer(JointRunner):
     write_run_file(folder, self.recipe, self.task_id, cfg)
     self.env.reset()
     self._seed_sim_history()
+    self.setup_failure_replay()
     schedule = Ratio(
       self.env.num_envs
       * cfg.replay_ratio
@@ -193,6 +194,14 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
     source.add_argument("--from-stage1", type=Path, help="Initialize all except Vision")
   else:
     parser.add_argument("--terrain-probes", action="store_true")
+  parser.add_argument(
+    "--failure-replay-version",
+    type=int,
+    choices=range(4),
+    default=3,
+    help="0 baseline, 1 recent, 2 archive, 3 adaptive",
+  )
+  parser.add_argument("--failure-memory-capacity", type=int, default=4096)
   parser.add_argument("--num-envs", type=int, default=4096)
   parser.add_argument("--iterations", type=int)
   parser.add_argument("--batch-size", type=int)
@@ -227,6 +236,10 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
     )
   recipe = recipes.get("five-view")
   cfg = recipe.make_runner_cfg()
+  if args.failure_memory_capacity < 4:
+    parser.error("Use at least four memory slots")
+  cfg.failure_replay_version = args.failure_replay_version
+  cfg.failure_memory_capacity = args.failure_memory_capacity
   if stage2:
     cfg.policy.horizon = 48
   if args.smoke:
