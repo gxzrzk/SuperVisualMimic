@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>G1 · VISION 实时监控</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080f18;color:#eef6fc;font:15px system-ui,sans-serif}
+main{max-width:1220px;margin:auto;padding:14px}header,footer,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer{justify-content:space-between;padding:12px 0}b{color:#77e1d0;letter-spacing:2px}
+#phase{color:#ffc86b}section{background:#101c29;border:1px solid #24374d;border-radius:12px;overflow:hidden}
+img{display:block;width:100%}img[hidden]{display:none}#wait{padding:18vh 1em;text-align:center;color:#a9c3db}
+button{font:inherit;border:1px solid #44607a;border-radius:8px;background:#16283b;color:white;padding:9px 20px;cursor:pointer}
+button:disabled{opacity:.38;cursor:default}button:enabled:hover{border-color:white}#resume{color:#71edda}#stop{color:#ff9eab}
+small{color:#a9c3db}#metrics{font-variant-numeric:tabular-nums}
+</style>
+<main>
+<header><div><b>G1 / VISION</b>　<span id="scene"></span></div><span id="phase">正在连接…</span></header>
+<section><div id="wait">正在加载仿真环境，等待首帧…</div><img hidden alt="" id="view"></section>
+<footer><span id="metrics"></span><nav>
+<button disabled id="pause">暂停</button><button disabled id="resume">继续</button><button disabled id="stop">终止</button>
+</nav></footer>
+<small id="note">控制在物理步之间生效。关闭页面不会停止仿真。</small>
+</main>
+<script>
+const $=id=>document.getElementById(id), names={loading:'初始化',running:'运行中',pausing:'等待暂停',paused:'已暂停',stopping:'正在终止',finished:'已结束'};
+let run, frame=0, pending=false, done=false;
+const buttons=['pause','resume','stop'];
+function disable(){for(const key of buttons) $(key).disabled=true}
+for(const key of buttons) $(key).onclick=async()=>{
+  if(key==='stop'&&!confirm('终止本次测试并保存已有记录？'))return;
+  disable();
+  try{const r=await fetch('/'+key,{method:'POST',headers:{'X-Vision-Run':run}});if(!r.ok)throw Error()}
+  catch{$('note').textContent='控制请求未确认，请核对运行状态。'}
+};
+async function poll(){
+  try{
+    const s=await (await fetch('/state',{cache:'no-store'})).json();
+    if(run && run!==s.run){location.reload();return}
+    run=s.run;
+    $('scene').textContent=s.scene;
+    $('phase').textContent=names[s.phase]+' '+(s.result||'');
+    $('metrics').textContent='步数 '+s.step+(s.limit?' / '+s.limit:'')+(s.step?'　仿真 '+(s.step*.02).toFixed(2)+' s　剩余 '+s.distance.toFixed(2)+' m　实际 '+s.rate.toFixed(1)+' 步/秒':'');
+    if(s.frame>frame&&!pending){
+      pending=true;
+      const img=new Image();
+      img.onload=()=>{img.id='view';img.alt='G1 仿真画面';$('view').replaceWith(img);$('wait').hidden=true;frame=s.frame;pending=false};
+      img.onerror=()=>{pending=false};
+      img.src='/latest.jpg?frame='+s.frame;
+    }
+    if(!s.step)$('wait').textContent=s.phase==='paused'?'已暂停，点击继续生成首帧':s.phase==='finished'?'此次测试未生成画面':'正在加载仿真环境，等待首帧…';
+    $('pause').disabled=!['running','loading'].includes(s.phase);
+    $('resume').disabled=!['pausing','paused'].includes(s.phase);
+    $('stop').disabled=['finished','stopping'].includes(s.phase);
+    done=s.phase==='finished' && frame===s.frame;
+  }catch{disable();$('phase').textContent='连接已断开，保留最后画面'}
+  if(!done)setTimeout(poll,150)
+}
+poll()
+</script>
+</html>

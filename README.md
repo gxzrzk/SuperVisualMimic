@@ -148,6 +148,18 @@ baselines/php/setup.sh
 baselines/php/train.sh all
 ```
 
+## Navigation evaluation
+
+The [G1 VISION evaluation](RAC-Nav/vision_eval/README.md) runs a Stage 2
+policy in RAC-Nav scenes. Follow its setup instructions to download the
+simulator and data locally. Training does not require these downloads.
+The evaluation uses a known static map and MuJoCo ground truth poses, so
+its results are not standard PointGoal scores.
+
+This repository includes [RAC-Nav](https://github.com/SII-ESILab/RAC-Nav/tree/2b117b47c5454ad0c2282ef6f7ce206cbcb762cb)
+at commit `2b117b4` under its [MIT license](RAC-Nav/LICENSE).
+The local integration lives in `RAC-Nav/vision_eval/`.
+
 ## Hardware
 
 Both demos show simulated parkour. Results on the physical Unitree G1 are **coming soon**.
