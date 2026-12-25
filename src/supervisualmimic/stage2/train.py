@@ -235,6 +235,9 @@ class PatrolTrainer(Trainer):
   def setup_failure_replay(self):
     super().setup_failure_replay()
     if self.replay_buffer.failures is not None:
+      self.replay_buffer.failures.recent_dynamic_max_ratio = (
+        self.cfg.recent_dynamic_max_ratio
+      )
       self.deviation = TrackingDeviation(self.env.num_envs, self.device)
 
   def _seed_sim_history(self):

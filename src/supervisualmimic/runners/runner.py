@@ -133,6 +133,7 @@ class SuperVisualMimicRunnerCfg(BaseRunnerCfg):
   critic_hidden_dims: tuple[int, ...] = (256, 128)
   failure_replay_version: int = 0
   failure_memory_capacity: int = 4096
+  recent_dynamic_max_ratio: float = 0.55
   accelerate_imagination: bool = False
   imagination_replan: bool = False
   """Enable deviation-triggered reference changes in Stage 2 imagination."""

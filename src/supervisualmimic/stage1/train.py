@@ -160,6 +160,12 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
   )
   if stage2:
     parser.add_argument(
+      "--recent-dynamic-max-ratio",
+      type=float,
+      default=0.55,
+      help="Maximum patrol collision share among recent failure starts",
+    )
+    parser.add_argument(
       "--no-imagination-replan",
       action="store_true",
       help="Use recorded references throughout imagined rollouts",
@@ -241,6 +247,9 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
   cfg.failure_replay_version = args.failure_replay_version
   cfg.failure_memory_capacity = args.failure_memory_capacity
   if stage2:
+    if not 0 <= args.recent_dynamic_max_ratio <= 1:
+      parser.error("--recent-dynamic-max-ratio must be in [0, 1]")
+    cfg.recent_dynamic_max_ratio = args.recent_dynamic_max_ratio
     cfg.policy.horizon = 48
   if args.smoke:
     cfg.policy.horizon = 4

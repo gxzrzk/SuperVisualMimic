@@ -1,5 +1,7 @@
 """Failure-directed imagination starts from ordinary simulator trajectories."""
 
+from fractions import Fraction
+
 import torch
 
 
@@ -48,6 +50,7 @@ class FailureReplay:
     self.archive = None
     self.seen = torch.zeros(groups, dtype=torch.long, device=self.device)
     self.stats = {}
+    self.recent_dynamic_max_ratio = None
 
   @property
   def ramp(self):
@@ -99,6 +102,33 @@ class FailureReplay:
       ((low + (high - low) * torch.rand_like(low)) * self.h).round().long().clamp_min(1)
     )
 
+  def _cap_dynamic(self, src, recent, group, weights, draw):
+    """Limit patrol hits across the batch, replacing only within each group."""
+    ratio = self.recent_dynamic_max_ratio
+    if ratio == 1:
+      return src, recent
+    patrol = self.event_key % 5 == 4
+    alternatives = weights.masked_fill(patrol.view_as(weights), 0)
+    empty = alternatives.sum(1) == 0
+    dynamic = recent & patrol[src]
+    fixed = recent & empty[group]
+
+    # Keep dynamic-only groups first to minimize uniform fallback. If F slots
+    # have alternatives, at most F*r/(1-r) fixed slots can survive fallback.
+    # Bound integer products for long CLI decimals, rounding the cap down.
+    q = 10**9
+    p = int(Fraction(str(ratio)) * q)
+    flexible = (recent & ~fixed).sum()
+    limit = torch.minimum(recent.sum() * p // q, flexible * p // (q - p))
+    # Within each priority tier the original uniform draw gives a random rank.
+    priority = draw + (~fixed).float() + (~dynamic).float()
+    excess = dynamic & (priority.argsort().argsort() >= limit)
+    probs = torch.cat((alternatives, empty[:, None].float()), 1)
+    pick = torch.multinomial(probs, len(src) // self.groups, replacement=True)
+    replacement = group * self.width + pick.flatten()
+    src = torch.where(excess & ~fixed, replacement, src)
+    return src, recent & ~(excess & fixed)
+
   def starts(self, rows, age, history, gather):
     if not self.ramp:
       return gather(rows, age)
@@ -121,13 +151,19 @@ class FailureReplay:
     probs = torch.cat((weights, (weights.sum(1, keepdim=True) == 0).float()), 1)
     pick = torch.multinomial(probs, n // self.groups, replacement=True).flatten()
     src = group * self.width + pick.clamp_max(self.width - 1)
+    if self.recent_dynamic_max_ratio is not None:
+      draw = torch.rand(n, device=self.device)
+      requested = draw < 0.35 * self.ramp
+      recent = requested & (pick < self.width)
+      src, recent = self._cap_dynamic(src, recent, group, weights, draw)
     start = (
       (self.event[src] - self.distance(key[src]))
       .maximum(earliest[src])
       .minimum(latest[src])
     )
-    draw = torch.rand(n, device=self.device)
-    recent = (draw < 0.35 * self.ramp) & (pick < self.width)
+    if self.recent_dynamic_max_ratio is None:
+      draw = torch.rand(n, device=self.device)
+      recent = (draw < 0.35 * self.ramp) & (pick < self.width)
     batch = gather(
       torch.where(recent, src, rows), torch.where(recent, start - base, age)
     )
@@ -143,6 +179,14 @@ class FailureReplay:
       "lookback": ((self.event[src] - start) * recent).sum()
       / recent.sum().clamp_min(1),
     }
+    if self.recent_dynamic_max_ratio is not None:
+      count = recent.sum().clamp_min(1)
+      kinds = key[src] % 5
+      for i, name in enumerate(("fall", "deviation", "static", "dynamic"), 1):
+        self.stats[f"recent_{name}_ratio"] = (recent & (kinds == i)).sum() / count
+      self.stats["recent_fallback_ratio"] = (
+        requested & ~recent
+      ).sum() / requested.sum().clamp_min(1)
     return batch
 
   def _memory(self, batch, recent, group, key, draw):

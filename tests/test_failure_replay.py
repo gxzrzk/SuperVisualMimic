@@ -128,6 +128,7 @@ def test_patrol_resets_normally_and_records_deviation():
       env.sim.forward()
       runner._act_in_sim(reading, torch.zeros(8, 29, device="cuda:0"))
       sampler = runner.replay_buffer.failures
+      assert sampler.recent_dynamic_max_ratio == 0.55
       assert sampler.event[6] == -1
       assert sampler.event[7] == sampler.step - 1
       assert sampler.event_key[7] % 5 == 1
@@ -255,3 +256,69 @@ def test_deviation_before_timeout_stops_at_actual_episode_boundary():
   assert (
     f.archive[::4]["commands"][:, :, 0] % 100 == torch.tensor([6, 7, 8, 8, 8])
   ).all()
+
+
+def test_recent_dynamic_cap_replaces_only_excess_in_group():
+  f = make_replay().failures
+  f.recent_dynamic_max_ratio = 0.55
+  f.event_key[:] = torch.tensor([4, 1, 4, 2, 4, 3, 4, 3])
+  group = torch.arange(4).repeat_interleave(25)
+  recent = torch.ones(100, dtype=torch.bool)
+  weights = torch.ones(4, 2)
+  draw = torch.rand(100) * 0.35
+  for hits in (0, 30, 55, 90, 100):
+    src = group * 2 + (torch.arange(100) >= hits)
+    result, mask = f._cap_dynamic(src, recent, group, weights, draw)
+    assert mask.all()
+    assert torch.equal(result // 2, group)
+    assert (f.event_key[result] == 4).sum() == min(hits, 55)
+    assert torch.equal(result[hits:], src[hits:])
+  for ratio, expected in ((0, 0), (0.12345678901234567, 12), (1, 100)):
+    f.recent_dynamic_max_ratio = ratio
+    result, mask = f._cap_dynamic(group * 2, recent, group, weights, draw)
+    assert mask.all()
+    assert (f.event_key[result] == 4).sum() == expected
+
+
+def test_recent_dynamic_cap_after_partial_fallback():
+  f = make_replay().failures
+  f.recent_dynamic_max_ratio = 0.55
+  f.event_key[:] = torch.tensor([4, 4, 4, 4, 4, 4, 4, 3])
+  group = torch.arange(4).repeat_interleave(9)
+  src, recent = f._cap_dynamic(
+    group * 2,
+    torch.ones(36, dtype=torch.bool),
+    group,
+    torch.ones(4, 2),
+    torch.rand(36) * 0.35,
+  )
+  assert recent.sum() == 20
+  assert (f.event_key[src[recent]] == 4).sum() == 11
+  assert (src[-9:] == 7).all()
+
+
+def test_recent_dynamic_fallback_stats_and_archive():
+  torch.manual_seed(42)
+  r = make_replay()
+  f = r.failures
+  f.recent_dynamic_max_ratio = 0.55
+  for t in range(10):
+    append(r, t, fail=t == 7)
+  f.event_key[::2] = 4
+  r.starts(2, 512, 4, split_noise=True)
+  assert f.stats["uniform"] == f.stats["recent_fallback_ratio"] == 1
+  assert not f.stats["recent_dynamic_ratio"] and not f.seen.any()
+  f.event_key[::2] = torch.arange(1, 5)
+  for _ in range(2):
+    r.starts(2, 512, 4, split_noise=True)
+    assert 0 < f.stats["recent_dynamic_ratio"] <= 0.55
+    assert not f.stats["recent_fallback_ratio"]
+    assert torch.isclose(
+      sum(
+        f.stats[f"recent_{name}_ratio"]
+        for name in ("fall", "deviation", "static", "dynamic")
+      ),
+      torch.tensor(1.0),
+    )
+  assert f.stats["historical"] > 0
+  assert f.keys[::4].tolist() == [1, 2, 3, 4]
