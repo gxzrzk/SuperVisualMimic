@@ -99,10 +99,10 @@ def _no_tracker() -> SuperVisualMimicRunnerCfg:
   )
 
 
-def _five_view() -> SuperVisualMimicRunnerCfg:
+def _four_view() -> SuperVisualMimicRunnerCfg:
   cfg = _no_tracker()
   cfg.tasks = replace(
-    cfg.tasks, vision=replace(cfg.tasks.vision, camera=DepthCameraCfg.five_view())
+    cfg.tasks, vision=replace(cfg.tasks.vision, camera=DepthCameraCfg.four_view())
   )
   return cfg
 
@@ -178,9 +178,9 @@ RECIPES: dict[str, Recipe] = {
       hours=10.4,
     ),
     Recipe(
-      "five-view",
-      "vision-only policy with five depth views and three frames per view",
-      _five_view,
+      "four-view",
+      "vision-only policy with four depth views and three frames per view",
+      _four_view,
     ),
     Recipe(
       "robust",

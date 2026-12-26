@@ -220,7 +220,7 @@ def test_vision_command_is_independent_of_patrol_and_depth_is_not():
   assert torch.equal(goal, t.nav.state.final_goal)
   assert torch.equal(a[:, -2:], orig) and torch.equal(b[:, -2:], orig)
   assert not torch.equal(a[:, :-2], b[:, :-2])
-  assert b.shape == (1, 23042)
+  assert b.shape == (1, 18434)
   assert not p.noisy
   p.paused = True
   before = p.scene_boxes()
@@ -466,15 +466,15 @@ def test_vision_action_bc_matches_same_state_and_isolates_gradients(latent_weigh
 def test_stage2_spatiotemporal_features_and_gradients():
   from supervisualmimic.models import SpatioTemporalDepthEncoder
 
-  encoder = SpatioTemporalDepthEncoder((32, 48), 2, 93, 10, (64,), 32, 256, 5, 3)
-  images = torch.randn(2, 5, 3, 32, 48, requires_grad=True)
+  encoder = SpatioTemporalDepthEncoder((32, 48), 2, 93, 10, (64,), 32, 256, 4, 3)
+  images = torch.randn(2, 4, 3, 32, 48, requires_grad=True)
   command = torch.randn(2, 2)
   history = torch.randn(2, 10, 93, requires_grad=True)
   goal = torch.cat((images.flatten(1), command), 1)
   embedding = encoder.embed(goal)
   swapped = encoder.embed(torch.cat((images[:, :, [0, 2, 1]].flatten(1), command), 1))
-  views = embedding[:, :-2].reshape(2, 5, 96)
-  reversed_views = swapped[:, :-2].reshape(2, 5, 96)
+  views = embedding[:, :-2].reshape(2, 4, 96)
+  reversed_views = swapped[:, :-2].reshape(2, 4, 96)
   torch.testing.assert_close(views[:, :, :48], reversed_views[:, :, :48])
   assert not torch.allclose(views[:, :, 48:], reversed_views[:, :, 48:])
   torch.testing.assert_close(embedding[:, -2:], command)
@@ -531,7 +531,7 @@ def test_patrol_task_allocation(joint):
   from supervisualmimic.stage2.environment import configure
   from supervisualmimic.tasks.terrain_env_cfgs import terrain_gencoord_env_cfg
 
-  recipe = recipes.get("five-view")
+  recipe = recipes.get("four-view")
   cfg = recipe.make_runner_cfg()
   env = terrain_gencoord_env_cfg()
   recipe.prepare_env(env)
@@ -688,7 +688,7 @@ def test_patrol_clean_physics_and_history(monkeypatch):
   from supervisualmimic.tasks import MAIN_TASK
   from supervisualmimic.tasks.terrain_env_cfgs import terrain_gencoord_env_cfg
 
-  recipe = recipes.get("five-view")
+  recipe = recipes.get("four-view")
   cfg = recipe.make_runner_cfg()
   ec = terrain_gencoord_env_cfg()
   recipe.prepare_env(ec)

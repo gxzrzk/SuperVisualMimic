@@ -28,6 +28,13 @@ class TorsoPattern(PinholeCameraPatternCfg):
   fovx: float = 100.0
   yaw: float = 0.0
 
+  def camera_axes(self):
+    """Forward, left and up in torso coordinates, pitched down before yaw."""
+    c, s = math.cos(self.yaw), math.sin(self.yaw)
+    pitch = math.radians(15.0)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    return (cp * c, cp * s, -sp), (-s, c, 0.0), (sp * c, sp * s, cp)
+
   def generate_rays(self, mj_model, device):
     v, u = torch.meshgrid(
       torch.arange(self.height, device=device) + 0.5,
@@ -36,8 +43,8 @@ class TorsoPattern(PinholeCameraPatternCfg):
     )
     y = (1 - 2 * u / self.width) * math.tan(math.radians(self.fovx / 2))
     z = (1 - 2 * v / self.height) * math.tan(math.radians(self.fovy / 2))
-    c, s = math.cos(self.yaw), math.sin(self.yaw)
-    rays = torch.stack((c - s * y, s + c * y, z), -1).reshape(-1, 3)
+    local = torch.stack((torch.ones_like(y), y, z), -1).reshape(-1, 3)
+    rays = local @ local.new_tensor(self.camera_axes())
     return rays.new_tensor(MOUNT).expand_as(rays), torch.nn.functional.normalize(
       rays, dim=-1
     )
@@ -47,8 +54,8 @@ class DepthSensor(RayCastSensor):
   def initialize(self, mj_model, *args, **kwargs):
     super().initialize(mj_model, *args, **kwargs)
     rays = self._local_directions
-    yaw = self.cfg.pattern.yaw
-    self.cosine = rays @ rays.new_tensor([math.cos(yaw), math.sin(yaw), 0.0])
+    forward, _, _ = self.cfg.pattern.camera_axes()
+    self.cosine = rays @ rays.new_tensor(forward)
     # Only raised terrain obstacles contribute to braking. Robot limbs and floor
     # remain visible to the policy. Warp marks misses with geom ID -1.
     self.obstacles = torch.tensor(

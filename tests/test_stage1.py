@@ -13,7 +13,7 @@ from supervisualmimic.tasks.terrain_env_cfgs import terrain_gencoord_env_cfg
 
 
 def classroom(terrain_probes=False):
-  recipe = recipes.get("five-view")
+  recipe = recipes.get("four-view")
   env = terrain_gencoord_env_cfg()
   recipe.prepare_env(env)
   env.seed = 42

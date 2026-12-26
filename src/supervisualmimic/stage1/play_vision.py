@@ -86,10 +86,10 @@ class Viewer:
       self.show = gui.add_checkbox("显示深度图", False)
       self.frame = gui.add_dropdown("深度帧", FRAMES, visible=False)
       self.image = gui.add_image(
-        np.zeros((32, 240, 3), dtype=np.uint8), format="png", visible=False
+        np.zeros((32, 192, 3), dtype=np.uint8), format="png", visible=False
       )
       self.legend = gui.add_html(
-        '<div style="text-align:center">前　　后　　左　　右　　上</div>', visible=False
+        '<div style="text-align:center">前　　后　　左　　右</div>', visible=False
       )
     self.counts = gui.add_html("")
     self.camera()

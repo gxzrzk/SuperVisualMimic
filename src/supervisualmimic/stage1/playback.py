@@ -18,7 +18,7 @@ from supervisualmimic.tasks.terrain_env_cfgs import terrain_gencoord_env_cfg
 from supervisualmimic.teacher import ClassroomTeacher
 from supervisualmimic.terrain.classroom import FURNITURE
 from supervisualmimic.terrain.command import heading_of
-from supervisualmimic.terrain.depth import DepthCamera
+from supervisualmimic.terrain.depth import DepthCamera, DepthCameraCfg
 from supervisualmimic.terrain.depth_noise import EPISODE_NOISE_DIM
 
 from .environment import configure
@@ -51,7 +51,9 @@ def checkpoints(root: Path, *, filename="vision.pt") -> dict[str, dict[str, Path
 def load_policy(path):
   policy = torch.jit.load(str(path), map_location="cpu").eval()
   with torch.inference_mode():
-    sample = policy(torch.zeros(1, 23042), torch.zeros(1, 10, 93))
+    sample = policy(
+      torch.zeros(1, DepthCameraCfg.four_view().num_pixels + 2), torch.zeros(1, 10, 93)
+    )
     if sample.shape != (1, 29) or not torch.isfinite(sample).all():
       raise ValueError("Invalid Vision policy output")
   return policy
@@ -72,7 +74,7 @@ class Playback:
     self.nav.step(*self.location())
 
   def __init__(self, seed=42):
-    recipe = recipes.get("five-view")
+    recipe = recipes.get("four-view")
     cfg = recipe.make_runner_cfg()
     ec = terrain_gencoord_env_cfg()
     recipe.prepare_env(ec)
@@ -108,7 +110,9 @@ class Playback:
     scene = {"robot": SimpleNamespace(indexing=indexing)}
     env = SimpleNamespace(scene=scene, sim=SimpleNamespace(mj_model=m), device="cpu")
     vision = cfg.tasks.vision
-    self.offsets = vision.camera.frame_offsets
+    cam = vision.camera
+    self.frame_shape = (len(cam.views), cam.height, cam.width)
+    self.offsets = cam.frame_offsets
     self.lag = vision.lag
     self.cameras = {
       enabled: DepthCamera.classroom(
@@ -189,7 +193,7 @@ class Playback:
       torch.zeros(1, dtype=torch.long),
       self.noise,
       self.scene_boxes(),
-    ).view(5, 32, 48)
+    ).view(self.frame_shape)
     self.images.append(frame)
     lag = int(torch.randint(self.lag[0], self.lag[1] + 1, ()))
     self.depth = torch.stack(

@@ -12,7 +12,7 @@ def test_scan_only_completed_models(tmp_path):
     def forward(self, goal, history):
       return goal[:, :29] + history[:, -1, :29]
 
-  model = torch.jit.trace(MockPolicy(), (torch.zeros(1, 23042), torch.zeros(1, 10, 93)))
+  model = torch.jit.trace(MockPolicy(), (torch.zeros(1, 18434), torch.zeros(1, 10, 93)))
   for run, k in [
     ("a", "2000"),
     ("b", "9000"),
@@ -32,7 +32,7 @@ def test_scan_only_completed_models(tmp_path):
   assert list(runs) == ["b", "a"]
   assert list(runs["b"]) == ["10000", "9000"]
   assert (
-    load_policy(runs["b"]["10000"])(torch.ones(1, 23042), torch.zeros(1, 10, 93)).sum()
+    load_policy(runs["b"]["10000"])(torch.ones(1, 18434), torch.zeros(1, 10, 93)).sum()
     == 29
   )
 
@@ -49,7 +49,7 @@ def test_pause_repeat_goal_and_unlimited_playback():
 
   def policy(obs, hist):
     calls.append(obs.clone())
-    assert hist.shape == (1, 10, 93) and obs.shape == (1, 23042)
+    assert hist.shape == (1, 10, 93) and obs.shape == (1, 18434)
     torch.testing.assert_close(obs[:, -2:], p.nav.state.command)
     torch.testing.assert_close(obs[:, :-2], p.depth.reshape(1, -1))
     return torch.zeros(1, 29)
@@ -60,7 +60,7 @@ def test_pause_repeat_goal_and_unlimited_playback():
   p.paused = False
   p.step(policy)
   assert p.steps == 1 and p.data.time == pytest.approx(0.02)
-  assert depth_strip(p.depth, 2).shape == (32, 240, 3)
+  assert depth_strip(p.depth, 2).shape == (32, 192, 3)
   p.switch_goal()
   assert not torch.equal(p.nav.state.final_goal, goal)
   p.reset(repeat=True)

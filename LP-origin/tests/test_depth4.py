@@ -15,13 +15,17 @@ def test_projection():
     origins, rays = TorsoPattern(yaw=yaw).generate_rays(None, "cpu")
     assert origins.shape == rays.shape == (1536, 3)
     torch.testing.assert_close(origins[0], torch.tensor(MOUNT))
-    forward = torch.tensor([math.cos(yaw), math.sin(yaw), 0.0])
+    pitch = math.radians(15)
+    horizontal = torch.tensor([math.cos(yaw), math.sin(yaw), 0.0])
+    vertical = torch.tensor([0.0, 0.0, 1.0])
+    forward = math.cos(pitch) * horizontal - math.sin(pitch) * vertical
+    up = math.sin(pitch) * horizontal + math.cos(pitch) * vertical
     left = torch.tensor([-math.sin(yaw), math.cos(yaw), 0.0])
     torch.testing.assert_close(rays.mean(0).div(rays.mean(0).norm()), forward)
     assert (rays[0] @ left) / (rays[0] @ forward) == pytest.approx(
       47 / 48 * math.tan(math.radians(50))
     )
-    assert rays[0, 2] / (rays[0] @ forward) == pytest.approx(
+    assert (rays[0] @ up) / (rays[0] @ forward) == pytest.approx(
       31 / 32 * math.tan(math.radians(55))
     )
 
