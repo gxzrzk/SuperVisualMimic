@@ -1,4 +1,4 @@
-"""Check the two LP tasks, including the actual sensor-to-filter path."""
+"""Check the three LP tasks, including the actual sensor-to-filter path."""
 
 import math
 
@@ -26,7 +26,7 @@ def test_projection():
     )
 
 
-@pytest.mark.parametrize("stage", [1, 2])
+@pytest.mark.parametrize("stage", [1, 2, 3])
 def test_depth4_task(stage):
   name = f"Mjlab-G1-Depth4-Stage{stage}"
   cfg = load_env_cfg(name)
@@ -37,44 +37,60 @@ def test_depth4_task(stage):
   assert rl.obs_groups["actor"] == ("actor", *VIEWS)
   assert rl.obs_groups["critic"] == ("critic",)
   assert cfg.commands["goal"].safety_velocity_envelope.enabled
-  original = load_env_cfg("Mjlab-CircularGoal-Flat-G1Rw-Pure-v6")
-  assert set(cfg.rewards) == set(original.rewards) | (
-    {"body_collision", "feet_collision"} if stage == 2 else set()
-  )
-  for key, reward in original.rewards.items():
-    assert cfg.rewards[key].weight == reward.weight
-    assert cfg.rewards[key].func is reward.func
+  base = ("CircularGoal-Flat", "ObstacleFlat-AStar", "ObstacleMildRough-AStar")[
+    stage - 1
+  ]
+  original = load_env_cfg(f"Mjlab-{base}-G1Rw-Pure-v6")
+  goal = cfg.commands["goal"]
+  assert type(goal) is type(original.commands["goal"])
+  assert goal.resampling_time_range == original.commands["goal"].resampling_time_range
+  assert cfg.curriculum == original.curriculum
+  assert cfg.rewards == original.rewards
+  assert rl.experiment_name == "g1_depth4_v6"
+  assert rl.max_iterations == (4500 if stage == 3 else 4000)
+  if stage > 1:
+    assert goal.path_planning.enabled
+    assert goal.path_planning.centered_room == (stage == 3)
+  if stage == 3:
+    assert cfg.scene.terrain.terrain_generator.size == (10.0, 10.0)
+  elif stage == 2:
+    assert (
+      cfg.scene.terrain.terrain_generator == original.scene.terrain.terrain_generator
+    )
   assert not any(k.startswith("raycast") for k in cfg.observations)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Warp GPU integration")
-@pytest.mark.parametrize("stage", [1, 2])
-def test_depth4_reset_and_filter(stage):
+@pytest.mark.parametrize("stage", [1, 2, 3])
+@pytest.mark.parametrize(
+  "device", ["cpu"] + (["cuda:0"] if torch.cuda.is_available() else [])
+)
+def test_depth4_reset_and_filter(stage, device):
   cfg = load_env_cfg(f"Mjlab-G1-Depth4-Stage{stage}", play=True)
   cfg.scene.num_envs = 4
   cfg.events["reset_robot_joints"].params["position_range"] = (0.0, 0.0)
-  env = ManagerBasedRlEnv(cfg, device="cuda:0")
+  env = ManagerBasedRlEnv(cfg, device=device)
   try:
     obs, _ = env.reset()
     goal = env.command_manager.get_term("goal")
-    state = goal.nav.state
-    assert (env.scene.env_origins == 0).all()
-    torch.testing.assert_close(
-      goal.robot.data.root_link_pos_w[:, :2], state.segment_start
-    )
-    dist = (state.final_goal - state.segment_start).norm(dim=-1)
-    assert ((dist >= 5 - 1e-5) & (dist <= 8 + 1e-5)).all()
-    if stage == 1:
-      torch.testing.assert_close(state.final_goal, state.waypoint)
     for key in VIEWS:
       assert obs[key].shape == (4, 1536)
       assert (obs[key].abs() <= 0.5).all()
       assert (obs[key].amax(-1) > obs[key].amin(-1)).all()
-    keep = state.final_goal[1:].clone()
     env.reset(env_ids=torch.tensor([0], device=env.device))
-    torch.testing.assert_close(state.final_goal[1:], keep)
-    # Face the centre desk from the west at 55 cm, then rotate each view
-    # towards it. The empty stage has no furniture at these coordinates.
+    for _ in range(3):
+      env.step(torch.zeros(4, env.action_manager.total_action_dim, device=env.device))
+    assert torch.isfinite(goal.command).all()
+    if stage == 1:
+      assert torch.any(goal.command[:, 1] > 0)
+      return
+    assert goal._path_planner._walls_in_range_count > 0
+    assert env.scene["depth_front"].obstacles.any()
+    if stage == 2:
+      return
+    assert goal._path_planner._walls_in_range_count == 18
+    assert (goal.path_length > 0).all()
+    assert not goal._needs_goal_resample.any()
+    # Face the centre desk from the west, 55 cm from its nearest edge.
     pose = goal.robot.data.root_link_pose_w.clone()
     pose[:, :2] = pose.new_tensor([-1.15, -0.4])
     angle = -pose.new_tensor(list(VIEWS.values())) / 2
@@ -84,23 +100,12 @@ def test_depth4_reset_and_filter(stage):
     goal.robot.write_root_link_pose_to_sim(pose)
     env.sim.forward()
     env.sim.sense(dt=env.step_dt)
-    raw = pose.new_tensor([[0.0, 1.3], [0.0, 1.3], [0.6, 0.5], [-0.6, 0.5]])
-    goal.raw_command.copy_(raw)
-    goal.after_sense()
-    torch.testing.assert_close(goal.raw_command, raw)
+    ids = torch.arange(4, device=env.device)
     for i, key in enumerate(VIEWS):
-      clearance = goal._get_raycast_clearance(key)[i].item()
-      assert clearance == pytest.approx(0.55 if stage == 2 else 6.0, abs=0.025)
-    if stage == 1:
-      torch.testing.assert_close(goal.command, raw)
-    else:
-      assert goal.command[0, 1].item() == pytest.approx(0.30 / 0.55, abs=0.05)
-      assert goal.command[1, 1] == 1.3
-      pose[:, 0] = -0.95
-      goal.robot.write_root_link_pose_to_sim(pose)
-      env.sim.forward()
-      env.sim.sense(dt=env.step_dt)
-      goal.after_sense()
-      assert (goal.command[2:, 0] == 0.0).all()
+      clearance = goal._get_raycast_clearance(key, ids)[i].item()
+      assert clearance == pytest.approx(0.55, abs=0.025)
+    goal._base_target_velocity_cmd.fill_(1.3)
+    _, speed = goal._apply_safety_velocity_envelope(ids, torch.zeros(4, device=device))
+    assert speed[0].item() == pytest.approx(0.30 / 0.55, abs=0.05)
   finally:
     env.close()

@@ -3,6 +3,13 @@
 from dataclasses import dataclass
 
 import mujoco
+import numpy as np
+
+from mjlab.terrains.terrain_generator import (
+  SubTerrainCfg,
+  TerrainGeometry,
+  TerrainOutput,
+)
 
 ROOM_SIZE = (10.0, 10.0)
 STATIONS = (-3.2, 0.0, 3.2)
@@ -64,3 +71,31 @@ def add_classroom(body: mujoco.MjsBody, *, include_floor: bool = True) -> None:
       conaffinity=1,
       friction=(1.0, 0.005, 0.0001),
     )
+
+
+@dataclass(kw_only=True)
+class ClassroomTerrainCfg(SubTerrainCfg):
+  """Build the LP terrain body so A* sees the same boxes as MuJoCo."""
+
+  def function(self, difficulty, spec, rng):
+    body = spec.body("terrain")
+    origin = np.array([self.size[0] / 2, self.size[1] / 2, 0.0])
+    geometries = []
+    for box in (FLOOR, *FURNITURE):
+      size = np.array(box.size) / 2
+      pos = origin + box.center
+      if box is FLOOR:
+        # LP classifies boxes with half-height >= 5 cm as obstacles.
+        size[2] = 0.025
+        pos[2] = -size[2]
+      geom = body.add_geom(
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=pos,
+        size=size,
+        rgba=box.rgba,
+        contype=1,
+        conaffinity=1,
+        friction=(1.0, 0.005, 0.0001),
+      )
+      geometries.append(TerrainGeometry(geom=geom, color=box.rgba))
+    return TerrainOutput(origin=origin, geometries=geometries)

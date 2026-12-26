@@ -1069,6 +1069,8 @@ class ReachableGoalCommand(CommandTerm):
         # Calculate which terrain cell the robot is in (snap to cell center)
         cell_x = np.floor(robot_pos_i[0] / terrain_w) * terrain_w + terrain_w / 2
         cell_y = np.floor(robot_pos_i[1] / terrain_h) * terrain_h + terrain_h / 2
+        if self.cfg.path_planning.centered_room:
+          cell_x = cell_y = 0.0
         env_origin = np.array([cell_x, cell_y, robot_pos_i[2]])
       else:
         env_origin = self._env.scene.env_origins[env_id].cpu().numpy()
@@ -1110,7 +1112,8 @@ class ReachableGoalCommand(CommandTerm):
 
       # Limit target distance to stay within terrain bounds (half of terrain size minus margin)
       if self._path_planner is not None:
-        max_dist = min(self._path_planner.terrain_size) / 2 - 5.0  # 25m for 60m terrain
+        margin = 2.0 if self.cfg.path_planning.centered_room else 5.0
+        max_dist = min(self._path_planner.terrain_size) / 2 - margin
         original_dist = target_dist
         target_dist = min(target_dist, max_dist)
         if original_dist > max_dist:
@@ -1183,7 +1186,7 @@ class ReachableGoalCommand(CommandTerm):
         if path is None:
           # Still no path, use direct line (fallback)
           # But limit the goal to a reachable distance within terrain
-          max_safe_dist = min(self._path_planner.terrain_size) / 2 - 5.0
+          max_safe_dist = max_dist
           fallback_dist = min(target_dist, max_safe_dist, 10.0)  # Max 10m for fallback
           fallback_x = robot_pos_i[0] + fallback_dist * np.cos(goal_direction)
           fallback_y = robot_pos_i[1] + fallback_dist * np.sin(goal_direction)
@@ -1347,6 +1350,10 @@ class ReachableGoalCommand(CommandTerm):
     获取指定光线投射传感器的水平障碍物净空距离 (跳过下倾接地射线)。
     """
     sensor = self._env.scene[sensor_name]
+    if hasattr(sensor, "clearance"):
+      return sensor.clearance(
+        self.robot.data.root_link_pos_w[:, :2], self.robot.data.heading_w
+      )[env_ids]
     distances = sensor.data.distances[env_ids]
     return min_raycast_clearance(
       distances,
@@ -1851,6 +1858,9 @@ class ReachableGoalCommandCfg(CommandTermCfg):
 
     enabled: bool = True
     """Whether to enable path planning. If False, uses direct line to goal."""
+
+    centered_room: bool = False
+    """Use one room centred at the origin instead of a tiled outdoor map."""
 
     grid_resolution: float = 0.5
     """Resolution of occupancy grid in meters per cell."""

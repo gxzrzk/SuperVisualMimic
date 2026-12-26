@@ -49,10 +49,14 @@ class DepthSensor(RayCastSensor):
     rays = self._local_directions
     yaw = self.cfg.pattern.yaw
     self.cosine = rays @ rays.new_tensor([math.cos(yaw), math.sin(yaw), 0.0])
-    # Only static furniture contributes to braking. Robot limbs and floor
+    # Only raised terrain obstacles contribute to braking. Robot limbs and floor
     # remain visible to the policy. Warp marks misses with geom ID -1.
     self.obstacles = torch.tensor(
-      [mj_model.geom(i).name.startswith("classroom_") for i in range(mj_model.ngeom)]
+      [
+        mj_model.geom(i).name.startswith("terrain_")
+        and mj_model.geom_pos[i, 2] + mj_model.geom_size[i, 2] > 0.05
+        for i in range(mj_model.ngeom)
+      ]
       + [False],
       device=rays.device,
     )

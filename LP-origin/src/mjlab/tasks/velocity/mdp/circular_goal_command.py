@@ -142,6 +142,10 @@ class CircularGoalTrackingCommand(CommandTerm):
     - 自动过滤俯视地面的下倾射线列 (skip_ground_cols)
     """
     sensor = self._env.scene[sensor_name]
+    if hasattr(sensor, "clearance"):
+      return sensor.clearance(
+        self.robot.data.root_link_pos_w[:, :2], self.robot.data.heading_w
+      )
     return min_raycast_clearance(
       sensor.data.distances,
       skip_ground_cols=self.cfg.safety_velocity_envelope.skip_ground_cols,
