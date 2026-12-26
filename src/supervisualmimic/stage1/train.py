@@ -240,7 +240,7 @@ def main(*, stage2=False, trainer=Trainer, configure_env=configure):
     parser.error(
       "Stage 2 joint environment and policy batch sizes must be multiples of 4"
     )
-  recipe = recipes.get("five-view")
+  recipe = recipes.get("four-view")
   cfg = recipe.make_runner_cfg()
   if args.failure_memory_capacity < 4:
     parser.error("Use at least four memory slots")

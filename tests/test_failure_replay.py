@@ -99,7 +99,7 @@ def test_patrol_resets_normally_and_records_deviation():
   from supervisualmimic.tasks import MAIN_TASK
   from supervisualmimic.tasks.terrain_env_cfgs import terrain_gencoord_env_cfg
 
-  recipe = recipes.get("five-view")
+  recipe = recipes.get("four-view")
   cfg = recipe.make_runner_cfg()
   ec = terrain_gencoord_env_cfg()
   recipe.prepare_env(ec)

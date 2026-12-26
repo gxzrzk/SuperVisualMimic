@@ -39,7 +39,7 @@ class PatrolPlayback(Playback):
   def __init__(self, seed=42, mode="Vision", *, training_noise=False):
     self.mode = mode
     self.action_noise = self.proprio_noise = training_noise and mode != "Teacher"
-    self.action_std = recipes.get("five-view").make_runner_cfg().policy.noise
+    self.action_std = recipes.get("four-view").make_runner_cfg().policy.noise
     self.sensor_bounds = torch.repeat_interleave(
       torch.tensor(list(PROPRIO_NOISE_HALF_WIDTHS.values())),
       torch.tensor([3, 3, 29, 29, 29]),
@@ -129,7 +129,7 @@ class PatrolPlayback(Playback):
 
 
 def load_motion(path):
-  cfg = recipes.get("five-view").make_runner_cfg()
+  cfg = recipes.get("four-view").make_runner_cfg()
   actor = MultiEncoderAE(
     93,
     29,

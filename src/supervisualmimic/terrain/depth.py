@@ -58,7 +58,7 @@ class DepthCameraCfg:
   """Whether the robot's own bodies are in the image, each as a capsule fitted
   to its visual meshes. The body the camera rides on is left out."""
   noise: DepthNoiseCfg = field(default_factory=DepthNoiseCfg)
-  five_views: bool = False
+  four_views: bool = False
   frame_offsets: tuple[int, ...] = (0,)
   """Control steps before the latest delayed observation, newest first."""
 
@@ -71,16 +71,16 @@ class DepthCameraCfg:
       raise ValueError("Frame offsets must start at zero and increase strictly")
 
   @classmethod
-  def five_view(cls) -> DepthCameraCfg:
-    """Four horizontal views (100 x 110 degrees) and an upward 100 x 100 view."""
+  def four_view(cls) -> DepthCameraCfg:
+    """Four views pitched down 15 degrees, each with a 100 x 110 degree FOV."""
     return cls(
-      five_views=True,
+      four_views=True,
       frame_offsets=(0, 2, 4),
       height=32,
       width=48,
       focal=(24 / math.tan(math.radians(50)), 16 / math.tan(math.radians(55))),
       center=(24.0, 16.0),
-      pitch=0.0,
+      pitch=math.radians(15.0),
       near=0.1,
       far=6.0,
       sees_robot=True,
@@ -89,7 +89,7 @@ class DepthCameraCfg:
 
   @property
   def views(self) -> tuple[str, ...]:
-    return ("front", "back", "left", "right", "up") if self.five_views else ("front",)
+    return ("front", "back", "left", "right") if self.four_views else ("front",)
 
   @property
   def num_pixels(self) -> int:
@@ -97,12 +97,12 @@ class DepthCameraCfg:
 
   def projections(self) -> list[tuple[float, float, float, float]]:
     """Yaw left, pitch down (radians), fx and fy for each ordered view."""
-    if not self.five_views:
+    if not self.four_views:
       return [(0.0, self.pitch, *self.focal)]
     return [
       (yaw, self.pitch, *self.focal)
       for yaw in (0.0, math.pi, math.pi / 2, -math.pi / 2)
-    ] + [(0.0, -math.pi / 2, self.focal[0], self.focal[0] * self.height / self.width)]
+    ]
 
 
 def camera_rays(cfg: DepthCameraCfg) -> tuple[torch.Tensor, torch.Tensor]:
@@ -332,7 +332,7 @@ class DepthCamera(nn.Module):
     from supervisualmimic.terrain.classroom import depth_boxes
 
     table = torch.as_tensor(depth_boxes(), device=env.device).unsqueeze(0)
-    return cls(env, table, cfg or DepthCameraCfg.five_view(), ground_plane=False)
+    return cls(env, table, cfg or DepthCameraCfg.four_view(), ground_plane=False)
 
   def _body_poses(
     self, aux_state: torch.Tensor, joint_pos: torch.Tensor
